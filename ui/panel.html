@@ -1,0 +1,852 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>链行 LinkGo（工作名）</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+    background: #fff; color: #111; font-size: 16px; line-height: 1.5;
+  }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; background: none; border: none; }
+
+  .app { display: flex; flex-direction: column; height: 100dvh; width: 100%; }
+
+  /* 顶部标题栏（静态，不滚动） */
+  header {
+    flex: none; display: flex; align-items: center; gap: 12px;
+    padding: 14px 20px; border-bottom: 1px solid #e5e5e5; background: #fff;
+  }
+  .logo {
+    width: 38px; height: 38px; flex: none; border: 2px solid #111; border-radius: 10px;
+    display: grid; place-items: center; font-weight: 800; font-size: 19px;
+  }
+  header h1 { font-size: 19px; line-height: 1.2; }
+  header .sub { font-size: 12px; color: #777; }
+  header .badge {
+    margin-left: auto; font-size: 12px; color: #555; border: 1px solid #ddd;
+    border-radius: 999px; padding: 3px 10px; white-space: nowrap;
+  }
+
+  /* 中间内容区：单独滚动 */
+  main { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; background: #fafafa; }
+  .page { display: none; padding: 18px 16px 28px; width: 100%; }
+  .page.active { display: block; }
+  .page h2 { font-size: 17px; margin: 4px 2px 12px; }
+  .grid { display: grid; grid-template-columns: 1fr; gap: 14px; width: 100%; }
+
+  .card { background: #fff; border: 1px solid #e5e5e5; border-radius: 14px; padding: 18px; min-width: 0; }
+  .card h3 { font-size: 15px; margin-bottom: 10px; }
+  .hint { font-size: 13px; color: #777; }
+  .warn { font-size: 13px; color: #8a5a00; background: #fff7e0; border: 1px solid #f0dfae;
+          border-radius: 10px; padding: 10px 12px; margin-top: 12px; }
+
+  /* 首页连接开关 */
+  .connect-card { text-align: center; padding: 28px 18px; }
+  .power {
+    width: 128px; height: 128px; border-radius: 50%; border: 3px solid #111;
+    display: grid; place-items: center; margin: 6px auto 14px; background: #fff;
+    transition: background .15s, color .15s;
+  }
+  .power svg { width: 52px; height: 52px; }
+  .power.on { background: #dcfce7; color: #166534; border-color: #22c55e; }
+  .status-text { font-size: 20px; font-weight: 700; }
+  .status-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+                background: #bbb; margin-right: 7px; vertical-align: 1px; }
+  .status-dot.on { background: #1a9e4b; }
+  .current-node { margin-top: 8px; font-size: 14px; color: #555; overflow-wrap: anywhere; }
+
+  /* 分段切换（规则模式 / 接管模式） */
+  .segmented { display: flex; border: 1.5px solid #111; border-radius: 11px; overflow: hidden; }
+  .segmented button { flex: 1; padding: 11px 4px; font-size: 15px; background: #fff; }
+  .segmented button + button { border-left: 1px solid #e5e5e5; }
+  .segmented button.selected { background: #dbeafe; color: #1d4ed8; font-weight: 700; }
+
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .stat { border: 1px solid #eee; border-radius: 12px; padding: 14px; text-align: center; min-width: 0; }
+  .stat .label { font-size: 13px; color: #777; }
+  .stat .value { font-size: 21px; font-weight: 700; margin-top: 4px; overflow-wrap: anywhere; }
+  .stat .unit { font-size: 12px; color: #999; font-weight: 400; }
+
+  .btn {
+    display: inline-block; padding: 11px 18px; border-radius: 11px; font-size: 15px;
+    border: 1.5px solid #111; background: #fff; text-align: center;
+  }
+  .btn.primary { background: #dbeafe; color: #1d4ed8; font-weight: 700; border-color: #93c5fd; }
+  .btn.block { display: block; width: 100%; }
+  .btn.small { padding: 7px 13px; font-size: 13px; border-radius: 9px; border-color: #ccc; }
+  .btn-row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .btn-row .btn { flex: 1; min-width: 130px; }
+
+  .input-row { display: flex; gap: 10px; }
+  .input-row input {
+    flex: 1; min-width: 0; padding: 11px 13px; border: 1.5px solid #ccc;
+    border-radius: 11px; background: #fff; outline: none;
+  }
+  .input-row input:focus { border-color: #111; }
+  .input-row .btn { flex: none; }
+
+  .empty {
+    border: 1.5px dashed #ccc; border-radius: 12px; padding: 26px 16px;
+    text-align: center; color: #555; background: #fcfcfc;
+  }
+  .empty .big { font-size: 16px; font-weight: 700; color: #111; margin-bottom: 6px; }
+
+  .demo-tag {
+    display: inline-block; font-size: 12px; font-weight: 700; color: #8a5a00;
+    background: #fff2cc; border: 1px solid #ecd27a; border-radius: 999px; padding: 2px 10px;
+  }
+  .node {
+    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+    border: 1px solid #e5e5e5; border-radius: 12px; padding: 13px 14px; background: #fff;
+  }
+  .node + .node { margin-top: 10px; }
+  .node.selected { border-color: #3b82f6; border-width: 2px; padding: 12px 13px; background: #eff6ff; }
+  .node.selected .name { font-weight: 800; }
+  #autoSelectBtn.auto-on { background: #dbeafe; color: #1d4ed8; font-weight: 700; border-color: #3b82f6; }
+  .node .info { flex: 1; min-width: 0; }
+  .node .name { font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
+  .node .addr { font-size: 12px; color: #888; overflow-wrap: anywhere; }
+  .proto { font-size: 11px; border: 1px solid #bbb; border-radius: 6px; padding: 1px 6px; color: #444; white-space: nowrap; }
+  .latency { font-size: 13px; color: #777; white-space: nowrap; min-width: 52px; text-align: right; }
+  .check { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 1.5px solid #ccc;
+           display: grid; place-items: center; font-size: 13px; color: #fff; }
+  .node.selected .check { background: #3b82f6; border-color: #3b82f6; }
+
+  .row { display: flex; align-items: center; gap: 12px; padding: 13px 0; }
+  .row + .row { border-top: 1px solid #f0f0f0; }
+  .row .grow { flex: 1; min-width: 0; }
+  .row .title { font-size: 15px; font-weight: 600; }
+  .row .desc { font-size: 13px; color: #777; overflow-wrap: anywhere; }
+  .mono { font-family: ui-monospace, Consolas, monospace; }
+
+  /* 开关：大文字按钮，一眼看清开/关，点击区域大 */
+  .switch { flex: none; min-width: 148px; height: 44px; padding: 0 18px; border-radius: 12px;
+            background: #f0f0f0; color: #555; font-size: 15px; font-weight: 700;
+            border: 1px solid #ddd; cursor: pointer; transition: background .15s; }
+  .switch.on { background: #3b82f6; color: #fff; border-color: #3b82f6; }
+
+  .log {
+    background: #f7f7f7; border: 1px solid #eee; border-radius: 10px; padding: 12px 14px;
+    font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; color: #555;
+    white-space: pre-wrap; overflow-wrap: anywhere; min-height: 110px; max-height: 300px; overflow-y: auto;
+  }
+  .kv { display: flex; justify-content: space-between; gap: 14px; padding: 9px 0; font-size: 14px; }
+  .kv + .kv { border-top: 1px solid #f0f0f0; }
+  .kv .k { color: #777; flex: none; }
+  .kv .v { text-align: right; overflow-wrap: anywhere; }
+  .footnote { font-size: 12px; color: #999; text-align: center; margin-top: 18px; }
+
+  /* 底部标签栏（静态在最下方，不参与滚动） */
+  nav.tabbar {
+    flex: none; display: flex; background: #fff; border-top: 1px solid #e0e0e0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  nav.tabbar button {
+    flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px;
+    padding: 9px 0 8px; font-size: 13px; color: #888; position: relative;
+  }
+  nav.tabbar button svg { width: 24px; height: 24px; }
+  nav.tabbar button.selected { color: #111; font-weight: 700; }
+  nav.tabbar button.selected::before {
+    content: ""; position: absolute; top: -1px; left: 22%; right: 22%;
+    height: 3px; background: #3b82f6; border-radius: 0 0 3px 3px;
+  }
+
+  #toast {
+    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%) translateY(16px);
+    background: #334155; color: #fff; font-size: 14px; padding: 11px 20px; border-radius: 999px;
+    opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
+    max-width: 88vw; text-align: center; z-index: 50;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* 桌面宽屏：内容左右铺满，双/多栏 */
+  @media (min-width: 900px) {
+    .page { padding: 26px 36px 36px; }
+    .grid { grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+    .grid .span2 { grid-column: span 2; }
+    .stats { grid-template-columns: repeat(4, 1fr); }
+    nav.tabbar button { flex-direction: row; justify-content: center; gap: 8px; padding: 14px 0; font-size: 15px; }
+    nav.tabbar button.selected::before { left: 38%; right: 38%; }
+  }
+
+  textarea { width:100%; min-height:92px; padding:11px 13px; border:1.5px solid #ccc; border-radius:11px; font:inherit; resize:vertical; outline:none; }
+  textarea:focus { border-color:#111; }
+  .banner { display:none; background:#fff7e0; border-bottom:1px solid #f0dfae; color:#8a5a00; font-size:13px; padding:10px 20px; }
+  .banner.show { display:block; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .err-text { color:#b3261e; }
+  .delay { font-size: 13px; font-weight: 700; color: #999; min-width: 52px; text-align: right; }
+  .delay.fast { color: #1a9e4b; } .delay.mid { color: #d98a00; } .delay.slow { color: #c0392b; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="logo" aria-hidden="true">链</div>
+    <div>
+      <h1>链行 LinkGo</h1>
+      <div class="sub">工作名 · 试用版 0.1.16</div>
+    </div>
+    <span class="badge">试用版 · 不内置节点</span>
+  </header>
+  <div class="banner" id="offlineBanner">连不上本地程序：黑色窗口可能关了。重新双击链行 LinkGo 程序，黑色窗口开着再导入（只打开页面文件不能导入和连接）。</div>
+  <div class="banner" id="exitedBanner">程序已退出：系统代理已恢复、引擎已停止。可以关掉这个网页了；想再用，重新双击 LinkGo.exe。</div>
+
+  <main id="scroller">
+    <!-- ============ 首页 ============ -->
+    <section class="page active" id="page-home">
+      <div class="grid">
+        <div class="card connect-card">
+          <button class="power" id="powerBtn" aria-pressed="false" aria-label="连接开关">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M12 3v8"/><path d="M6.3 6.5a8 8 0 1 0 11.4 0"/>
+            </svg>
+          </button>
+          <div class="status-text"><span class="status-dot" id="statusDot"></span><span id="statusText">未连接</span></div>
+          <div class="current-node">当前节点：<span id="currentNode">尚未选择，先到「配置」导入你自己的节点</span></div>
+          <p class="hint err-text" id="reasonText" style="margin-top:10px;display:none;"></p>
+          <p class="hint" id="noteText" style="margin-top:6px;display:none;"></p>
+          <p class="hint" style="margin-top:10px;">点上面的大圆圈连接 / 断开</p>
+          <button id="disconnectBtn" style="display:none;margin:14px auto 0;padding:12px 34px;border-radius:999px;border:2px solid #c0392b;color:#c0392b;background:#fff;font-size:16px;font-weight:700;cursor:pointer;">断开连接</button>
+        </div>
+
+        <div>
+          <div class="card">
+            <h3>规则模式</h3>
+            <div class="segmented" id="modeSeg" role="group" aria-label="规则模式">
+              <button data-mode="rule">规则</button>
+              <button data-mode="global">全局</button>
+              <button data-mode="direct">直连</button>
+            </div>
+            <p class="hint" id="modeHint" style="margin-top:10px;">规则：按规则分流，国内直连、国外走节点（一般选这个）</p>
+          </div>
+
+          <div class="card" style="margin-top:14px;">
+            <h3>状态</h3>
+            <div class="kv"><span class="k">节点</span><span class="v" id="statNodes">0 个</span></div>
+            <div class="kv"><span class="k">本地代理端口</span><span class="v mono" id="statMixed">127.0.0.1:18080</span></div>
+            <div class="kv"><span class="k">系统代理</span><span class="v" id="statSysProxy">—</span></div>
+            <div class="kv"><span class="k">速度与流量统计</span><span class="v">待接入</span></div>
+          </div>
+        </div>
+
+        <div class="card span2" id="emptyCard">
+          <h3>还没有节点？</h3>
+          <p class="hint">本软件不内置任何节点。请导入你自己的订阅链接或节点，导入后就能在这里连接。</p>
+          <button class="btn primary block" id="gotoImport" style="margin-top:14px;">去导入订阅 / 节点</button>
+        </div>
+      </div>
+      <p class="footnote">链行 LinkGo 为工作名，可改</p>
+    </section>
+
+    <!-- ============ 配置 ============ -->
+    <section class="page" id="page-config">
+      <h2>配置</h2>
+      <div class="grid">
+        <div>
+          <div class="card">
+            <h3>导入订阅链接</h3>
+            <div class="input-row">
+              <input type="url" id="subUrl" placeholder="粘贴你的订阅链接（https://…）" autocomplete="off">
+              <button class="btn primary" id="importSubBtn">导入</button>
+            </div>
+            <p class="hint" style="margin-top:10px;">只访问你填的这个链接。支持 Clash YAML 订阅与 base64 通用订阅。</p>
+          </div>
+
+          <div class="card" style="margin-top:14px;">
+            <h3>粘贴节点 / 配置</h3>
+            <textarea id="pasteText" placeholder="粘贴节点链接（每行一个，ss://、vmess://、vless://、trojan://、hysteria2://、tuic://、anytls://）、base64 列表或 Clash YAML"></textarea>
+            <button class="btn primary block" id="importTextBtn" style="margin-top:12px;">导入粘贴内容</button>
+            <div class="btn-row" style="margin-top:12px;">
+              <button class="btn" disabled>导入文件（待接入）</button>
+              <button class="btn" disabled>扫码导入（待接入）</button>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:14px;">
+            <h3>我的配置</h3>
+            <div id="profileBox">
+              <div class="empty">
+                <div class="big">还没有订阅</div>
+                <div>在上面粘贴你的订阅链接导入</div>
+              </div>
+            </div>
+            <button class="btn block" id="clearBtn" style="margin-top:12px;display:none;">清除已导入的配置</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>节点列表</h3>
+          <div id="skipBox"></div>
+          <div class="btn-row" style="margin:12px 0 16px;">
+            <button class="btn" id="delayBtn">测延迟</button>
+            <button class="btn" id="autoSelectBtn">自动选最快</button>
+          </div>
+          <div id="nodeBox">
+            <div class="empty">
+              <div class="big">还没有节点，导入你自己的订阅或节点</div>
+              <div>本软件不内置任何节点。</div>
+            </div>
+          </div>
+          <p class="hint" style="margin-top:10px;">点一个节点即可选中。点「测延迟」测全部可用节点，测完按快慢排（数字越小越快）。延迟是直连节点服务器的连接时间，仅供参考；UDP 类节点（如 hysteria2）可能测出超时但仍能用。显示「不支持」的节点是当前引擎跑不了的（如 XHTTP），已跳过并计数。</p>
+        </div>
+      </div>
+      <p class="footnote">链行 LinkGo 为工作名，可改</p>
+    </section>
+
+    <!-- ============ 数据 ============ -->
+    <section class="page" id="page-data">
+      <h2>数据</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>流量统计</h3>
+          <p class="hint">流量与速度统计待接入，这里不放假数字。</p>
+          <div class="kv" style="margin-top:8px;"><span class="k">连接状态</span><span class="v" id="dataState">未连接</span></div>
+          <div class="kv"><span class="k">当前节点</span><span class="v" id="dataNode">—</span></div>
+        </div>
+
+        <div class="card">
+          <h3>程序日志</h3>
+          <div class="log" id="logBox">（暂无日志）</div>
+          <h3 style="margin-top:16px;">引擎日志</h3>
+          <div class="log" id="engineLogBox">（暂无日志）</div>
+          <div class="btn-row" style="margin-top:12px;">
+            <button class="btn" id="refreshLogBtn">刷新日志</button>
+            <button class="btn" id="copyLogBtn">复制日志</button>
+          </div>
+          <p class="hint" style="margin-top:10px;">日志不含你的订阅链接和节点密码。</p>
+        </div>
+
+        <div class="card">
+          <h3>配置备份</h3>
+          <p class="hint">导出 / 导入配置待接入。</p>
+          <div class="btn-row" style="margin-top:14px;">
+            <button class="btn" disabled>导出配置（待接入）</button>
+            <button class="btn" disabled>导入配置（待接入）</button>
+          </div>
+        </div>
+      </div>
+      <p class="footnote">链行 LinkGo 为工作名，可改</p>
+    </section>
+
+    <!-- ============ 设置 ============ -->
+    <section class="page" id="page-settings">
+      <h2>设置</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>代理共享</h3>
+          <div class="row">
+            <div class="grow">
+              <div class="title">局域网代理共享</div>
+              <div class="desc">打开后，家里其他设备可以填下面的地址上网（连接后生效）</div>
+            </div>
+            <button class="switch" id="shareSwitch" role="switch" aria-checked="false" aria-label="局域网代理共享"></button>
+          </div>
+          <div class="kv"><span class="k">共享端口</span><span class="v mono" id="shareAddr">未开启</span></div>
+          <div class="warn">提醒：只在自己家 Wi-Fi 打开。在外面或公共 Wi-Fi 不要开，别人可能蹭你的网络。</div>
+        </div>
+
+        <div class="card">
+          <h3>接管模式</h3>
+          <div class="segmented" id="takeoverSeg" role="group" aria-label="接管模式">
+            <button class="selected" data-mode="system">系统代理</button>
+            <button data-mode="tun" disabled>TUN（待接入）</button>
+          </div>
+          <p class="hint" id="takeoverHint" style="margin-top:10px;">系统代理：只接管遵循系统代理的软件（简单，一般选这个）。TUN 待接入，本阶段不能用。</p>
+
+          <div class="row" style="margin-top:8px;">
+            <div class="grow">
+              <div class="title">开机自启</div>
+              <div class="desc">开机后自动打开链行（Windows）</div>
+            </div>
+            <button class="switch" id="autoStartSwitch" role="switch" aria-checked="false" aria-label="开机自启"></button>
+          </div>
+          <div class="row">
+            <div class="grow">
+              <div class="title">自动连接</div>
+              <div class="desc">打开程序后自动连接已导入的节点</div>
+            </div>
+            <button class="switch" id="autoConnectSwitch" role="switch" aria-checked="false" aria-label="自动连接"></button>
+          </div>
+          <div class="row">
+            <div class="grow">
+              <div class="title">断开自动重连</div>
+              <div class="desc">引擎意外退出时自动重连，最多 3 次</div>
+            </div>
+            <button class="switch" id="autoReconnectSwitch" role="switch" aria-checked="false" aria-label="断开自动重连"></button>
+          </div>
+        </div>
+
+        <div class="card span2">
+          <h3>关于</h3>
+          <div class="kv"><span class="k">软件名</span><span class="v">链行 LinkGo（工作名，可改）</span></div>
+          <div class="kv"><span class="k">版本</span><span class="v" id="aboutVersion">0.1.16 试用版</span></div>
+          <div class="kv"><span class="k">验证状态</span><span class="v">未经 Windows 真机验证，试用中发现问题请反馈现象</span></div>
+          <div class="kv"><span class="k">节点说明</span><span class="v">本软件不内置任何节点，节点由用户自己导入</span></div>
+          <div class="kv"><span class="k">引擎</span><span class="v" id="aboutEngine">—</span></div>
+          <div class="kv"><span class="k">平台</span><span class="v" id="aboutPlatform">—</span></div>
+          <div class="kv"><span class="k">开源声明</span><span class="v">引擎为第三方开源软件，声明见程序附带的 THIRD_PARTY_NOTICES.md</span></div>
+        </div>
+
+        <div class="card span2">
+          <h3>退出程序</h3>
+          <p class="hint">退出会先断开连接、恢复系统代理、停止引擎，再关闭程序。只关浏览器标签不会退出程序；控制台窗口开着，程序就在运行。</p>
+          <button class="btn block" id="quitBtn" style="margin-top:14px;">退出程序</button>
+        </div>
+      </div>
+      <p class="footnote">链行 LinkGo 为工作名，可改 · 试用版 0.1.16</p>
+    </section>
+  </main>
+
+  <nav class="tabbar" id="tabbar" aria-label="主导航">
+    <button class="selected" data-page="home">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-7 8 7"/><path d="M6 9.5V20h12V9.5"/></svg>
+      <span>首页</span>
+    </button>
+    <button data-page="config">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h13M21 17h-1"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="19" cy="17" r="2"/></svg>
+      <span>配置</span>
+    </button>
+    <button data-page="data">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 20V12M12 20V5M19 20v-6"/></svg>
+      <span>数据</span>
+    </button>
+    <button data-page="settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>
+      <span>设置</span>
+    </button>
+  </nav>
+</div>
+
+<div id="toast" role="status"></div>
+
+<script>
+(function () {
+  var toastTimer = null;
+  function toast(msg) {
+    var t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 2600);
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  /* 四页切换 */
+  var tabBtns = document.querySelectorAll('#tabbar button');
+  var scroller = document.getElementById('scroller');
+  function showPage(name) {
+    document.querySelectorAll('.page').forEach(function (p) {
+      p.classList.toggle('active', p.id === 'page-' + name);
+    });
+    tabBtns.forEach(function (b) { b.classList.toggle('selected', b.dataset.page === name); });
+    scroller.scrollTop = 0;
+    if (name === 'data') refreshLogs();
+  }
+  tabBtns.forEach(function (b) {
+    b.addEventListener('click', function () { showPage(b.dataset.page); });
+  });
+  document.getElementById('gotoImport').addEventListener('click', function () { showPage('config'); });
+
+  /* 本地接口。file:// 打开时没有接口：显示空状态+提示，不报错白屏。 */
+  var offline = location.protocol === 'file:';
+  var panelStatus = null; // 不能叫 status：与 window.status 撞名会被转成字符串
+  var busy = false;
+  var exited = false;
+  var pollTimer = null;
+
+  function api(path, body, timeoutMs) {
+    if (offline) return Promise.reject(new Error('offline'));
+    var opts = { method: body === undefined ? 'GET' : 'POST', headers: {} };
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    var ctrl = window.AbortController ? new AbortController() : null;
+    if (ctrl) {
+      opts.signal = ctrl.signal;
+      setTimeout(function () { ctrl.abort(); }, timeoutMs || 30000);
+    }
+    return fetch(path, opts).then(function (r) {
+      return r.json().then(function (data) {
+        if (!r.ok) {
+          if (data && data.status) render(data.status);
+          throw new Error((data && data.error) || ('请求失败（' + r.status + '）'));
+        }
+        return data;
+      });
+    });
+  }
+
+  function act(path, body, okMsg, force) {
+    // 断开不许被 busy 挡住：连接请求若卡住，用户必须还能关掉连接
+    // （2026-12-18 真机两次点大圆圈关不掉）。
+    if (busy && !force) { toast('正在处理，稍等几秒再点'); return; }
+    if (offline) { toast('请用链行 LinkGo 程序打开这个页面'); return; }
+    busy = true;
+    return api(path, body || {}).then(function (st) {
+      render(st);
+      if (okMsg) toast(okMsg);
+    }).catch(function (e) {
+      var msg = (e && e.message) || '操作失败';
+      if (e && e.name === 'AbortError') {
+        msg = '等太久没回应，已取消这次操作，请再点一次';
+      } else if (msg === 'Failed to fetch' || msg === 'offline') {
+        msg = '连不上本地程序：黑色窗口可能关了，重新双击链行程序再试';
+      }
+      toast(msg);
+      refreshStatus();
+    }).then(function () { busy = false; });
+  }
+
+  var modeHints = {
+    rule: '规则：按规则分流，国内直连、国外走节点（一般选这个）',
+    global: '全局：所有流量都走节点',
+    direct: '直连：所有流量都不走节点，等于没开代理'
+  };
+
+  function render(st) {
+    panelStatus = st;
+    document.getElementById('offlineBanner').classList.remove('show');
+    var on = st.state === 'connected';
+    var powerBtn = document.getElementById('powerBtn');
+    powerBtn.classList.toggle('on', on);
+    powerBtn.setAttribute('aria-pressed', String(on));
+    document.getElementById('statusDot').classList.toggle('on', on);
+    document.getElementById('statusText').textContent = st.stateText;
+    document.getElementById('disconnectBtn').style.display = on ? 'block' : 'none';
+    document.getElementById('currentNode').textContent =
+      st.currentNode || '尚未选择，先到「配置」导入你自己的节点';
+    var reason = document.getElementById('reasonText');
+    reason.style.display = st.reason ? 'block' : 'none';
+    reason.textContent = st.reason || '';
+    var note = document.getElementById('noteText');
+    note.style.display = st.note ? 'block' : 'none';
+    note.textContent = st.note || '';
+
+    document.querySelectorAll('#modeSeg button').forEach(function (b) {
+      b.classList.toggle('selected', b.dataset.mode === st.mode);
+    });
+    document.getElementById('modeHint').textContent = modeHints[st.mode] || '';
+
+    var usable = st.nodes.filter(function (n) { return n.usable; }).length;
+    document.getElementById('statNodes').textContent =
+      st.nodes.length + ' 个（可用 ' + usable + '，跳过 ' + st.skippedCount + '）';
+    document.getElementById('statMixed').textContent = '127.0.0.1:' + st.mixedPort;
+    document.getElementById('statSysProxy').textContent = st.systemProxy.applied
+      ? '已接管（断开自动恢复）' : st.systemProxy.note;
+    document.getElementById('emptyCard').style.display = st.nodes.length ? 'none' : 'block';
+    document.getElementById('dataState').textContent = st.stateText;
+    document.getElementById('dataNode').textContent = st.currentNode || '—';
+
+    /* 配置摘要 */
+    var profileBox = document.getElementById('profileBox');
+    var clearBtn = document.getElementById('clearBtn');
+    if (st.profile) {
+      profileBox.innerHTML =
+        '<div class="kv"><span class="k">名称</span><span class="v">' + esc(st.profile.name) + '</span></div>' +
+        '<div class="kv"><span class="k">来源</span><span class="v">' + esc(st.profile.source) + ' / ' + esc(st.profile.detectedFormat) + '</span></div>' +
+        '<div class="kv"><span class="k">节点数</span><span class="v">' + st.profile.nodeCount + ' 个（可用 ' + usable + '，跳过 ' + st.skippedCount + '）</span></div>' +
+        (st.warnings && st.warnings.length
+          ? '<div class="warn">' + st.warnings.map(esc).join('<br>') + '</div>' : '');
+      clearBtn.style.display = 'block';
+    } else {
+      profileBox.innerHTML = '<div class="empty"><div class="big">还没有订阅</div><div>在上面粘贴你的订阅链接导入</div></div>';
+      clearBtn.style.display = 'none';
+    }
+
+    var autoBtn = document.getElementById('autoSelectBtn');
+    var autoOn = st.selectedTag === 'auto';
+    autoBtn.classList.toggle('auto-on', autoOn);
+    autoBtn.textContent = autoOn ? '✓ 自动选最快（当前）' : '自动选最快';
+    autoBtn.setAttribute('aria-pressed', String(autoOn));
+
+    /* 节点列表（真实数据；空状态保持引导文案） */
+    var nodeBox = document.getElementById('nodeBox');
+    if (!st.nodes.length) {
+      nodeBox.innerHTML = '<div class="empty"><div class="big">还没有节点，导入你自己的订阅或节点</div><div>本软件不内置任何节点。</div></div>';
+    } else {
+      function delayRank(n) {
+        if (!n.usable) return 4;
+        if (n.delayState === 'ok') return 0;
+        if (!n.delayState) return 1;
+        return 2; // timeout / failed
+      }
+      var sortedNodes = st.nodes.slice().sort(function (a, b) {
+        var ra = delayRank(a), rb = delayRank(b);
+        if (ra !== rb) return ra - rb;
+        if (ra === 0) return a.delayMs - b.delayMs;
+        return 0;
+      });
+      nodeBox.innerHTML = sortedNodes.map(function (n) {
+        var selected = n.usable && st.selectedTag && st.selectedTag !== 'auto' &&
+          st.selectedTag === n.tag;
+        return '<button class="node' + (selected ? ' selected' : '') + '"' +
+          (n.usable ? ' data-tag="' + esc(n.tag) + '"' : ' disabled') + '>' +
+          '<span class="check">✓</span>' +
+          '<span class="info"><span class="name">' + esc(n.name) + '</span><br>' +
+          '<span class="addr">' + esc(n.server) + ':' + n.port +
+          (n.usable ? '' : ' · 不支持：' + esc(n.skipReason || '')) + '</span></span>' +
+          '<span class="proto">' + esc(n.protocol) + '</span>' +
+          (n.usable ? '<span class="delay' + (n.delayState === 'ok' ? (n.delayMs < 300 ? ' fast' : (n.delayMs < 800 ? ' mid' : ' slow')) : '') + '">' +
+            (n.delayState === 'ok' ? n.delayMs + 'ms' : (n.delayState === 'timeout' ? '超时' : (n.delayState === 'failed' ? '失败' : '未测'))) + '</span>' : '') +
+          '</button>';
+      }).join('');
+      nodeBox.querySelectorAll('.node[data-tag]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          act('/api/select', { tag: el.dataset.tag }, '已选中节点');
+        });
+      });
+    }
+    var skipBox = document.getElementById('skipBox');
+    if (st.skippedCount > 0) {
+      var parts = Object.keys(st.skipCounts || {}).map(function (k) {
+        return k + '×' + st.skipCounts[k];
+      }).join('、');
+      skipBox.innerHTML = '<div class="warn">导入 ' + st.nodes.length + ' 个节点，' +
+        st.skippedCount + ' 个不支持已跳过' + (parts ? '（' + esc(parts) + '）' : '') + '。</div>';
+    } else {
+      skipBox.innerHTML = '';
+    }
+
+    /* 代理共享与设置开关：有待生效的点击时以点击目标为准，
+       不被 2 秒轮询的旧状态盖回去（点了关却看着还开着）。 */
+    paintSwitch('shareSwitch', effectiveSwitch('share', st.share));
+    paintSwitch('autoStartSwitch', effectiveSwitch('autoStart', st.autoStart));
+    paintSwitch('autoConnectSwitch', effectiveSwitch('autoConnect', st.autoConnect));
+    paintSwitch('autoReconnectSwitch', effectiveSwitch('autoReconnect', st.autoReconnect));
+    var shareOn = effectiveSwitch('share', st.share);
+    document.getElementById('shareAddr').textContent = !shareOn ? '未开启'
+      : (st.shareAddrs && st.shareAddrs.length
+          ? st.shareAddrs.join(' 或 ') + '（连接后生效，家里其他设备填这个）'
+          : '没查到本机局域网地址，端口 ' + st.sharePort + '（连接后生效）');
+
+    document.getElementById('aboutEngine').textContent = st.engine.available
+      ? st.engine.fileName + '（锁定版本 ' + st.engine.pinnedVersion + '）'
+      : '未找到 sing-box 引擎（锁定版本 ' + st.engine.pinnedVersion + '），连接会失败，请把黑色窗口拍照反馈';
+    document.getElementById('aboutPlatform').textContent = st.platform;
+    if (st.version) {
+      document.getElementById('aboutVersion').textContent =
+        st.version + ' ' + (st.versionNote || '试用版');
+    }
+    document.getElementById('quitBtn').disabled = !st.canQuit;
+  }
+
+  function refreshStatus() {
+    if (exited) return;
+    if (offline) {
+      document.getElementById('offlineBanner').classList.add('show');
+      return;
+    }
+    api('/api/status').then(render).catch(function () {
+      document.getElementById('offlineBanner').classList.add('show');
+    });
+  }
+
+  function refreshLogs() {
+    if (offline) return;
+    api('/api/logs').then(function (data) {
+      var fill = function (id, lines) {
+        var box = document.getElementById(id);
+        if (!box) return;
+        box.textContent = lines && lines.length ? lines.join('\n') : '（暂无日志）';
+        box.scrollTop = box.scrollHeight; // 自动滚到底，最新一行一眼可见
+      };
+      fill('logBox', data.logs || []);
+      fill('engineLogBox', data.engineLogs || []);
+    }).catch(function () { /* 日志拉取失败不打扰 */ });
+  }
+
+  /* 红色断开按钮：只绑一次（不能写进 render，轮询会重复绑）。 */
+  document.getElementById('disconnectBtn').addEventListener('click', function () {
+    document.getElementById('statusText').textContent = '正在断开…';
+    toast('正在断开…');
+    act('/api/disconnect', {}, '已断开', true);
+  });
+
+  /* 连接开关：反映真实状态，失败显示中文原因 */
+  var lastPowerAt = 0;
+  document.getElementById('powerBtn').addEventListener('click', function () {
+    // 防连点：断开要几秒才变样，连点第二下会把刚断开的又连上，
+    // 看起来像「关不掉」（2026-12-18 真机多次）。3 秒内只认第一下，
+    // 并立刻变样让用户知道已经点上了。
+    var now = Date.now();
+    if (now - lastPowerAt < 3000) return;
+    lastPowerAt = now;
+    var btn = document.getElementById('powerBtn');
+    var text = document.getElementById('statusText');
+    if (panelStatus && (panelStatus.state === 'connected' || panelStatus.state === 'connecting')) {
+      btn.classList.remove('on');
+      text.textContent = '正在断开…';
+      act('/api/disconnect', {}, '已断开', true);
+    } else {
+      btn.classList.add('on');
+      text.textContent = '正在连接…';
+      act('/api/connect', {}, '已连接');
+    }
+  });
+
+  document.querySelectorAll('#modeSeg button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      act('/api/mode', { mode: b.dataset.mode }, '已切换模式');
+    });
+  });
+
+  /* 开关（代理共享/开机自启/自动连接/断开自动重连）：
+     点了立刻变样，不走 act 的 busy 队列——连接/重启进行中点关闭
+     也必须送达，不能被「正在处理」挡掉（2026-12-18 真机代理
+     共享关不掉）。连点时记住最后一个目标，当前请求完成后补发，
+     最终状态以服务端返回为准。 */
+  var pendingSwitch = {};   // key -> 用户刚点的目标（待服务端确认）
+  var switchInFlight = {};  // key -> 是否有请求在飞
+  function effectiveSwitch(key, serverValue) {
+    return Object.prototype.hasOwnProperty.call(pendingSwitch, key)
+      ? pendingSwitch[key] : !!serverValue;
+  }
+  function paintSwitch(id, on) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.classList.toggle('on', !!on);
+    el.setAttribute('aria-checked', String(!!on));
+    el.textContent = on ? '已开 · 点我关闭' : '已关 · 点我打开';
+  }
+  function bindSwitch(id, key, endpoint, makeBody, msgs) {
+    document.getElementById(id).addEventListener('click', function () {
+      if (offline) { toast('请用链行 LinkGo 程序打开这个页面'); return; }
+      var cur = effectiveSwitch(key, panelStatus && panelStatus[key]);
+      var target = !cur;
+      pendingSwitch[key] = target;
+      paintSwitch(id, target);
+      toast(target ? msgs.opening : msgs.closing);
+      if (switchInFlight[key]) return; // 在飞的请求完成后会补发最新目标
+      (function send() {
+        var want = pendingSwitch[key];
+        switchInFlight[key] = true;
+        // 重启引擎要几秒，排队时更久：给足 90 秒，不中途放弃。
+        api(endpoint, makeBody(want), 15000).then(function (st) {
+          render(st);
+          if (pendingSwitch[key] !== want) { send(); return; }
+          delete pendingSwitch[key];
+          switchInFlight[key] = false;
+          render(st);
+          toast(want ? msgs.opened : msgs.closed);
+        }).catch(function (e) {
+          switchInFlight[key] = false;
+          delete pendingSwitch[key];
+          var msg = (e && e.message) || '操作失败';
+          if (e && e.name === 'AbortError') {
+            msg = '等太久没回应，请看开关状态或再点一次';
+          } else if (msg === 'Failed to fetch' || msg === 'offline') {
+            msg = '连不上本地程序：黑色窗口可能关了，重新双击链行程序再试';
+          }
+          toast(msg);
+          refreshStatus();
+        });
+      })();
+    });
+  }
+  bindSwitch('shareSwitch', 'share', '/api/share',
+    function (v) { return { enabled: v }; },
+    { opening: '正在打开代理共享…', closing: '正在关闭代理共享…',
+      opened: '代理共享已开并保存（只在自己家 Wi-Fi 打开）', closed: '代理共享已关并保存' });
+  bindSwitch('autoStartSwitch', 'autoStart', '/api/settings',
+    function (v) { return { key: 'autoStart', enabled: v }; },
+    { opening: '正在打开开机自启…', closing: '正在关闭开机自启…',
+      opened: '开机自启已开，下次开机自动打开链行', closed: '开机自启已关' });
+  bindSwitch('autoConnectSwitch', 'autoConnect', '/api/settings',
+    function (v) { return { key: 'autoConnect', enabled: v }; },
+    { opening: '正在打开自动连接…', closing: '正在关闭自动连接…',
+      opened: '自动连接已开，下次打开程序自动连接', closed: '自动连接已关' });
+  bindSwitch('autoReconnectSwitch', 'autoReconnect', '/api/settings',
+    function (v) { return { key: 'autoReconnect', enabled: v }; },
+    { opening: '正在打开断开自动重连…', closing: '正在关闭断开自动重连…',
+      opened: '断开自动重连已开', closed: '断开自动重连已关' });
+
+  document.getElementById('importSubBtn').addEventListener('click', function () {
+    var input = document.getElementById('subUrl');
+    var v = input.value.trim();
+    if (!v) { toast('先粘贴你的订阅链接'); return; }
+    input.value = '';
+    act('/api/import', { url: v }, '导入完成');
+  });
+  document.getElementById('importTextBtn').addEventListener('click', function () {
+    var input = document.getElementById('pasteText');
+    var v = input.value.trim();
+    if (!v) { toast('先粘贴节点链接或配置内容'); return; }
+    input.value = '';
+    act('/api/import', { text: v }, '导入完成');
+  });
+  document.getElementById('clearBtn').addEventListener('click', function () {
+    act('/api/clear', {}, '已清除导入的配置');
+  });
+  document.getElementById('delayBtn').addEventListener('click', function () {
+    var btn = document.getElementById('delayBtn');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = '正在测延迟…';
+    toast('正在测延迟，稍等几秒…');
+    var done = function () { btn.disabled = false; btn.textContent = '测延迟'; };
+    var r = act('/api/delay', {}, '延迟测完，已按快慢排');
+    if (r && r.then) { r.then(done, done); } else { done(); }
+  });
+  document.getElementById('autoSelectBtn').addEventListener('click', function () {
+    act('/api/select', { tag: 'auto' }, '已切换为自动选最快');
+  });
+  document.getElementById('refreshLogBtn').addEventListener('click', refreshLogs);
+  document.getElementById('copyLogBtn').addEventListener('click', function () {
+    var text = document.getElementById('logBox').textContent;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast('日志已复制'); });
+    } else {
+      toast('当前浏览器不支持自动复制，请长按日志手动复制');
+    }
+  });
+
+  /* 退出程序：确认后调本地接口，程序恢复系统代理+停引擎后关闭；
+     成功后停掉轮询并明示已退出，免得页面误报连不上程序。 */
+  document.getElementById('quitBtn').addEventListener('click', function () {
+    if (offline) { toast('请用链行 LinkGo 程序打开这个页面'); return; }
+    if (exited) return;
+    if (!window.confirm('确定退出链行 LinkGo 吗？会先断开连接并恢复系统代理。')) return;
+    api('/api/quit', {}).then(function () {
+      exited = true;
+      if (pollTimer) clearInterval(pollTimer);
+      document.getElementById('offlineBanner').classList.remove('show');
+      document.getElementById('exitedBanner').classList.add('show');
+      document.getElementById('statusText').textContent = '已退出';
+      document.getElementById('statusDot').classList.remove('on');
+      document.getElementById('powerBtn').classList.remove('on');
+      toast('程序已退出，可以关掉这个网页了');
+      window.scrollTo(0, 0);
+      document.getElementById('scroller').scrollTop = 0;
+    }).catch(function (e) {
+      if (e && (e.message === 'Failed to fetch' || e.name === 'AbortError')) {
+        // 程序关掉时这个请求可能断在半路，其实已经退出了。
+        exited = true;
+        if (pollTimer) clearInterval(pollTimer);
+        document.getElementById('offlineBanner').classList.remove('show');
+        document.getElementById('exitedBanner').classList.add('show');
+        document.getElementById('statusText').textContent = '已退出';
+        toast('程序已退出，可以关掉这个网页了');
+        return;
+      }
+      toast((e && e.message) || '退出失败，请在控制台窗口按 Ctrl+C 退出');
+    });
+  });
+
+  refreshStatus();
+  if (!offline) pollTimer = setInterval(refreshStatus, 2000);
+})();
+</script>
+</body>
+</html>

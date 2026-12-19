@@ -1,0 +1,106 @@
+# 链行 LinkGo（工作名）iOS 工程定义（XcodeGen）。
+# 生成工程：cd ios-app && xcodegen generate
+#
+# 两个 XCFramework 都在 Frameworks/ 下、由 build-ios.sh 备好，
+# 缺任何一个构建脚本会明确报错停下（不产出假包）：
+#   - Linkbridge.xcframework：gomobile bind ./linkbridge（Go 桥接：导入/生成）
+#   - Libbox.xcframework：sing-box 官方 libbox（内核，静态链接进扩展）
+# 两者均为静态库，embed: false（不嵌入，避免重复符号/体积翻倍）。
+#
+# 状态：未签名、不能装机、未真机验证。tai 未开通付费 Apple
+# Developer 账号（先不花钱、有赞助再开通）；NetworkExtension
+# capability 需要付费账号，免费个人 Team 签不了 PacketTunnel。
+name: LinkGo
+options:
+  bundleIdPrefix: com.liu0615j
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    # 签名：付费账号开通后在 Xcode 里选 Team，或 CI 用 Secrets
+    # 注入证书/描述文件（见 .github/workflows/ios.yml 注释清单）。
+    # 未签名编译检查时传 CODE_SIGNING_ALLOWED=NO，不要改这里。
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  LinkGo:
+    type: application
+    platform: iOS
+    sources:
+      - path: LinkGo
+        excludes:
+          - Info.plist
+          - LinkGo.entitlements
+          # 图标资产走下方 resources，避免被当源码重复加入。
+          - Assets.xcassets
+      - path: Shared
+        excludes:
+          # Libbox 适配层只进扩展；主 App 不链接内核、不跑隧道。
+          - LibboxEngine.swift
+    info:
+      path: LinkGo/Info.plist
+    entitlements:
+      path: LinkGo/LinkGo.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.liu0615j.linkgo
+        INFOPLIST_FILE: LinkGo/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        # 正式图标（tai 2026-12-19 选定：白底蓝线小火箭+橙色火焰，
+        # assets/generate-icons.py 生成 1024 单图，Xcode 自动派生各尺寸）。
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    resources:
+      - path: LinkGo/Assets.xcassets
+    dependencies:
+      - target: PacketTunnel
+        embed: true
+      - framework: Frameworks/Linkbridge.xcframework
+        embed: false
+      - sdk: NetworkExtension.framework
+
+  PacketTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: PacketTunnel
+        excludes:
+          - Info.plist
+          - PacketTunnel.entitlements
+      - path: Shared
+    info:
+      path: PacketTunnel/Info.plist
+    entitlements:
+      path: PacketTunnel/PacketTunnel.entitlements
+    settings:
+      base:
+        # 任务定名 .tunnel 后缀（与家链 .PacketTunnel 区分）。
+        PRODUCT_BUNDLE_IDENTIFIER: com.liu0615j.linkgo.tunnel
+        INFOPLIST_FILE: PacketTunnel/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+    dependencies:
+      - framework: Frameworks/Linkbridge.xcframework
+        embed: false
+      - framework: Frameworks/Libbox.xcframework
+        embed: false
+      - sdk: NetworkExtension.framework
+      # 待核对：sing-box 1.13+ libbox 含 gRPC、引用 UIKit 符号，
+      # 扩展即使不用 UIKit 也可能须链接；锁版本后按链接报错确认去留。
+      - sdk: UIKit.framework
+
+schemes:
+  LinkGo:
+    build:
+      targets:
+        LinkGo: all
+        PacketTunnel: all
+    run:
+      config: Debug
+    archive:
+      config: Release

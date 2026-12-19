@@ -1,0 +1,5 @@
+.tmp/
+.gopath/
+.gocache/
+tools/
+app/build/

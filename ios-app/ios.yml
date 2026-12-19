@@ -1,0 +1,124 @@
+# 链行 LinkGo（工作名）iOS GitHub Actions 模板（手动触发、未签名）。
+#
+# 注意：本文件目前放在 ios-app/ 下只是模板，GitHub 只认
+# .github/workflows/ 下的工作流。建仓库后把它移到
+# .github/workflows/ios.yml 才生效（本地文件，未建仓库未推送）。
+#
+# 内容：gomobile 打 linkbridge + 检查 libbox + XcodeGen +
+# xcodebuild 未签名编译。不签名、不产出可安装包。
+# tai 未开通付费 Apple Developer 账号；开通后签名步骤按
+# 下方注释接入（证书/描述文件走 Secrets，绝不进仓库）。
+name: Build LinkGo iOS (unsigned)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-unsigned:
+    name: iOS 未签名编译
+    # macos-15 的 Xcode 版本随镜像漂移；首次真跑时在日志核对
+    # xcodebuild -version，必要时改用 xcode-select 固定版本。
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 显示工具链版本（日志留底）
+        run: |
+          xcodebuild -version
+          go version
+          swiftc --version || true
+
+      - name: 安装 gomobile 与 XcodeGen
+        run: |
+          # 版本未锁定（@latest / brew 最新）：正式构建前锁版本并记录，
+          # 否则同一提交两次 CI 结果可能不同。
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          brew install xcodegen
+
+      - name: gomobile 打 linkbridge XCFramework
+        run: |
+          # gomobile 要求 x/mobile 在当前模块（go.mod）里；
+          # 这里只改 CI 检出副本的 go.mod，不提交回仓库。
+          # 版本未锁定（@latest），正式构建前须锁版本。
+          go get golang.org/x/mobile/bind@latest
+          go get -tool golang.org/x/mobile/cmd/gobind@latest
+          gomobile init
+          mkdir -p ios-app/Frameworks
+          gomobile bind -target=ios,iossimulator -iosversion=16.0 \
+            -o ios-app/Frameworks/Linkbridge.xcframework \
+            ./linkbridge
+
+      - name: 检查 libbox XCFramework
+        run: |
+          # libbox（sing-box 内核）不在仓库内。接入前须先定获取方式：
+          # 自建（锁 sing-box 版本、with_low_memory 等标签，见
+          # docs/ios-skeleton.md）后作为 Release 资产/缓存下载到
+          # ios-app/Frameworks/Libbox.xcframework，再在此步校验。
+          # 在此之前本步会明确失败——这是如实状态，不要删步假绿。
+          if [ ! -d ios-app/Frameworks/Libbox.xcframework ]; then
+            echo "缺 Libbox.xcframework，见 docs/ios-skeleton.md" >&2
+            exit 1
+          fi
+
+      - name: 生成 Xcode 工程
+        working-directory: ios-app
+        run: xcodegen generate
+
+      - name: 未签名编译（主 App + PacketTunnel 扩展）
+        run: |
+          # 三件套一起关签名（只关 ALLOWED 时带 entitlements 的
+          # target 在部分 Xcode 版本仍尝试签名）。
+          # 不上传任何产物：未签名 .app 不是 IPA、装不了机，
+          # 上传只会让人误当可安装包。图标资产编译也在此步校验。
+          xcodebuild \
+            -project ios-app/LinkGo.xcodeproj \
+            -scheme LinkGo \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      # ---- 开通付费开发者账号后启用（现在不要取消注释）----
+      # 签名与分发需要的 Secrets（在仓库 Settings → Secrets 配置，
+      # 证书/描述文件本身绝不提交进仓库）：
+      #   APPLE_TEAM_ID                          开发者 Team ID
+      #   IOS_CERTIFICATE_P12_BASE64             分发证书 .p12 的 base64
+      #   IOS_CERTIFICATE_PASSWORD               .p12 密码
+      #   IOS_PROVISIONING_PROFILE_BASE64        主 App 描述文件 base64
+      #   IOS_TUNNEL_PROVISIONING_PROFILE_BASE64 扩展描述文件 base64
+      #   APP_STORE_CONNECT_KEY_ID / ISSUER_ID / PRIVATE_KEY（TestFlight 上传用）
+      # 步骤概要（开通付费账号后、tai 确认再启用）：
+      #   1. developer.apple.com 建两个 App ID（主 App
+      #      com.liu0615j.linkgo、扩展 com.liu0615j.linkgo.tunnel），
+      #      各开 Network Extensions 与 App Groups capability，
+      #      App Group group.com.liu0615j.linkgo 关联两者；
+      #   2. 建 Apple Distribution 证书（TestFlight/上架）或
+      #      Apple Development 证书（只装自己真机），导出 .p12；
+      #   3. 为两个 App ID 各建描述文件（类型与证书对应）；
+      #   4. 上列 Secrets 填入仓库（证书/描述文件 base64 后存，
+      #      原件绝不进仓库、绝不进聊天）；
+      #   5. CI：导入证书到临时钥匙串 → 安装两个描述文件 →
+      #      xcodebuild archive（手动签名：DEVELOPMENT_TEAM=
+      #      APPLE_TEAM_ID、两个 target 各指定描述文件）→
+      #      xcodebuild -exportArchive（ExportOptions.plist 写明
+      #      method 与 provisioningProfiles 映射）导出 IPA →
+      #      App Store Connect API Key 上传 TestFlight；
+      #   6. 先装 tai 自己 iPhone 过真机清单（docs/ios-skeleton.md
+      #      §5），再考虑 TestFlight 给别人；上架另行决策。
+      # 注意：免费个人 Team 签不了 packet-tunnel-provider，
+      # 上面每一步都以付费账号为前提；tai 定案先不花钱、
+      # 有赞助再开通，不加赞助说明。

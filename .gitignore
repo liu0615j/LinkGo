@@ -1,0 +1,56 @@
+# 本地缓存 / 工具链
+.cache/
+**/.gopath/
+**/.gocache/
+**/.tmp/
+android-spike/tools/
+
+# 构建产物
+**/build/
+*.exe
+*.apk
+*.aab
+*.aar
+*.jar
+*.so
+*.dll
+*.dylib
+dist/
+out/
+
+# 第三方源码克隆（按 docs 重新克隆锁定版本，不进仓库）
+android-spike/vendor-src/
+android-spike/research/
+android-spike/logs/
+
+# 签名与秘密（绝不进仓库）
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.mobileprovision
+.env
+.env.*
+!*.env.example
+local.properties
+
+# 本地数据 / 用户配置（可能含订阅链接与节点）
+*.log
+linkgo-data/
+data/
+config.json
+profile.json
+subscription*.txt
+nodes*.txt
+
+# 系统 / 编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# internal dev notes
+docs/

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 主 App 与扩展各一份、内容相同：packet-tunnel-provider + App Group。
+     开通付费开发者账号后，两个 App ID 都要开 Network Extensions
+     与 App Groups capability，描述文件须包含这两项，否则签名/装机失败。 -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.developer.networking.networkextension</key>
+	<array>
+		<string>packet-tunnel-provider</string>
+	</array>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.liu0615j.linkgo</string>
+	</array>
+</dict>
+</plist>
