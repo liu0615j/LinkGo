@@ -13,6 +13,7 @@
 ## 联系方式
 
 - Telegram：[@liu0615l](https://t.me/liu0615l)
+- 邮箱：[0615liuj@gmail.com](mailto:0615liuj@gmail.com)
 
 ## 当前状态（2026-12-19，如实写）
 
