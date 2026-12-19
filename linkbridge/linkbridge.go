@@ -22,11 +22,13 @@ package linkbridge
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"sync"
+	"time"
 
 	"linkgo/internal/configimport"
 )
@@ -40,9 +42,11 @@ type EventHandler interface {
 }
 
 type core struct {
-	mu           sync.Mutex
-	dir          string
-	readOnly     bool
+	mu       sync.Mutex
+	dir      string
+	readOnly bool
+	// sources 多条导入来源（可单独删除）；profile 是合并视图。
+	sources      []configimport.StoredSource
 	profile      *configimport.Profile
 	skipped      int
 	mode         string // rule / global / direct
@@ -165,7 +169,11 @@ func (c *core) loadProfile() string {
 		return "已保存的配置损坏，请重新导入"
 	}
 	c.mu.Lock()
-	c.profile = saved.Profile
+	c.sources = saved.Sources
+	if len(c.sources) == 0 && saved.Profile != nil {
+		c.sources = []configimport.StoredSource{{ID: "src-legacy", Profile: saved.Profile}}
+	}
+	c.rebuildProfileLocked()
 	c.skipped = saved.Skipped
 	if saved.Mode != "" {
 		c.mode = saved.Mode
@@ -176,10 +184,11 @@ func (c *core) loadProfile() string {
 }
 
 type savedProfile struct {
-	Profile      *configimport.Profile `json:"profile"`
-	Skipped      int                   `json:"skipped"`
-	Mode         string                `json:"mode"`
-	SelectedNode string                `json:"selectedNode"`
+	Sources      []configimport.StoredSource `json:"sources,omitempty"`
+	Profile      *configimport.Profile       `json:"profile"`
+	Skipped      int                         `json:"skipped"`
+	Mode         string                      `json:"mode"`
+	SelectedNode string                      `json:"selectedNode"`
 }
 
 // saveLocked 把当前 Profile/模式/选中节点落盘。调用方须持 g.mu。
@@ -189,6 +198,7 @@ func (c *core) saveLocked() string {
 		return ""
 	}
 	data, err := json.Marshal(savedProfile{
+		Sources: c.sources,
 		Profile: c.profile, Skipped: c.skipped,
 		Mode: c.mode, SelectedNode: c.selectedNode,
 	})
@@ -210,4 +220,19 @@ func envelope(ok bool, configJSON string, errText string) string {
 		"ok": ok, "configJSON": configJSON, "error": errText,
 	})
 	return string(out)
+}
+
+// rebuildProfileLocked 由来源列表重建合并视图。调用方须持 g.mu。
+func (c *core) rebuildProfileLocked() {
+	c.profile = configimport.MergeSources(c.sources)
+	c.skipped = 0
+	for _, src := range c.sources {
+		if src.Profile != nil {
+			c.skipped += len(src.Profile.Warnings)
+		}
+	}
+}
+
+func newSourceID() string {
+	return fmt.Sprintf("src-%d", time.Now().UnixNano())
 }

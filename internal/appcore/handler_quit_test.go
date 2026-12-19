@@ -18,8 +18,8 @@ func TestQuitNotWiredIsHonest(t *testing.T) {
 	if c.Status().CanQuit {
 		t.Fatal("没给 QuitFunc 时 CanQuit 应为 false")
 	}
-	if c.Status().Version != "0.1.16" || !strings.Contains(c.Status().VersionNote, "试用版") {
-		t.Fatalf("状态应明示 0.1.16 试用版, got %q %q", c.Status().Version, c.Status().VersionNote)
+	if c.Status().Version != "0.1.21" || !strings.Contains(c.Status().VersionNote, "试用版") {
+		t.Fatalf("状态应明示 0.1.21 试用版, got %q %q", c.Status().Version, c.Status().VersionNote)
 	}
 	resp, err := http.Post(srv.URL+"/api/quit", "application/json", strings.NewReader(`{}`))
 	if err != nil {

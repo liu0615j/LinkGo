@@ -29,6 +29,8 @@ func (c *Core) Handler(panelHTML []byte) http.Handler {
 	mux.HandleFunc("/api/connect", c.handleAction(func() error { return c.Connect() }))
 	mux.HandleFunc("/api/disconnect", c.handleAction(func() error { return c.Disconnect() }))
 	mux.HandleFunc("/api/clear", c.handleAction(func() error { return c.ClearProfile() }))
+	mux.HandleFunc("/api/delete-source", c.handleDeleteSource)
+	mux.HandleFunc("/api/update-source", c.handleUpdateSource)
 	mux.HandleFunc("/api/mode", c.handleMode)
 	mux.HandleFunc("/api/share", c.handleShare)
 	mux.HandleFunc("/api/settings", c.handleSettings)
@@ -39,7 +41,11 @@ func (c *Core) Handler(panelHTML []byte) http.Handler {
 			return
 		}
 		c.logs.add("收到面板请求：" + r.URL.Path)
-		c.writeResult(w, c.TestDelays(r.Context()))
+		var req struct {
+			SourceID string `json:"sourceId"`
+		}
+		_ = decodeJSONBody(r, &req)
+		c.writeResult(w, c.TestDelaysForSource(r.Context(), strings.TrimSpace(req.SourceID)))
 	})
 	mux.HandleFunc("/api/quit", c.handleQuit)
 	return loopbackOnly(mux)
@@ -134,6 +140,22 @@ func (c *Core) handleAction(fn func() error) http.HandlerFunc {
 	}
 }
 
+func (c *Core) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		c.writeResult(w, err)
+		return
+	}
+	c.logs.add("收到面板请求：/api/delete-source")
+	c.writeResult(w, c.DeleteSource(strings.TrimSpace(req.ID)))
+}
+
 func (c *Core) handleMode(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -225,7 +247,7 @@ func (c *Core) handleQuit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c.opts.QuitFunc == nil {
-		c.writeResult(w, errString("退出入口未接入：请在程序的控制台窗口按 Ctrl+C 退出"))
+		c.writeResult(w, errString("退出入口未接入：请重新双击程序打开面板再退出"))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -243,4 +265,20 @@ func (c *Core) handleQuit(w http.ResponseWriter, r *http.Request) {
 		c.Shutdown()
 		quit()
 	}()
+}
+
+func (c *Core) handleUpdateSource(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		c.writeResult(w, err)
+		return
+	}
+	c.logs.add("收到面板请求：/api/update-source")
+	c.writeResult(w, c.UpdateSource(r.Context(), strings.TrimSpace(req.ID)))
 }

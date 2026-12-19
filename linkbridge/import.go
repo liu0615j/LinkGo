@@ -73,10 +73,11 @@ func adoptProfile(profile *configimport.Profile) string {
 		g.mu.Unlock()
 		return resultJSON(importResult{OK: false, Error: "扩展进程不能导入配置，请在主 App 操作"})
 	}
-	g.profile = profile
-	g.skipped = len(profile.Warnings)
-	// 选中节点若不在新 Profile 里就清空，避免生成配置时指向不存在的节点。
-	if g.selectedNode != "" && !hasNode(profile, g.selectedNode) {
+	// 同一订阅链接重复导入刷新那一条，手动导入新增一条。
+	g.sources = configimport.UpsertSource(g.sources, profile, newSourceID)
+	g.rebuildProfileLocked()
+	// 选中节点若已不在合并节点里就清空（回自动选择）。
+	if g.selectedNode != "" && !hasNode(g.profile, g.selectedNode) {
 		g.selectedNode = ""
 	}
 	g.lastError = ""
@@ -111,6 +112,7 @@ func ClearProfile() string {
 	if g.readOnly {
 		return "扩展进程不能删除配置，请在主 App 操作"
 	}
+	g.sources = nil
 	g.profile = nil
 	g.skipped = 0
 	g.selectedNode = ""
@@ -134,4 +136,63 @@ func importGuard() string {
 		return "扩展进程不能导入配置，请在主 App 操作"
 	}
 	return ""
+}
+
+// DeleteSource 删除一条订阅/手动导入：它的节点一并移除，其他条
+// 不受影响；选中节点被删时回自动选择。返回空串 = 成功。
+// 已生成的 sing-box JSON 随之删除，连接前会按剩余节点重新生成。
+func DeleteSource(id string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.readOnly {
+		return "扩展进程不能删除配置，请在主 App 操作"
+	}
+	idx := -1
+	for i, src := range g.sources {
+		if src.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return "这条订阅已经不在了"
+	}
+	g.sources = append(g.sources[:idx], g.sources[idx+1:]...)
+	g.rebuildProfileLocked()
+	if g.selectedNode != "" && !hasNode(g.profile, g.selectedNode) {
+		g.selectedNode = ""
+	}
+	if g.dir != "" {
+		removeQuiet(g.singBoxConfigPath())
+	}
+	return g.saveLocked()
+}
+
+// UpdateSource 重新抓取一条订阅刷新节点（长按菜单「更新」）。
+// 手动导入没有链接如实报错；抓取失败保留旧节点。返回导入结果 JSON。
+func UpdateSource(id string) string {
+	if errText := importGuard(); errText != "" {
+		return resultJSON(importResult{OK: false, Error: errText})
+	}
+	g.mu.Lock()
+	var subURL string
+	found := false
+	for _, src := range g.sources {
+		if src.ID == id && src.Profile != nil {
+			subURL, found = src.Profile.SourceURL, true
+		}
+	}
+	g.mu.Unlock()
+	if !found {
+		return resultJSON(importResult{OK: false, Error: "这条订阅已经不在了"})
+	}
+	if strings.TrimSpace(subURL) == "" {
+		return resultJSON(importResult{OK: false,
+			Error: "手动导入的没有订阅链接，不能更新；要换节点请重新粘贴导入"})
+	}
+	profile, err := configimport.FetchSubscription(context.Background(), subURL)
+	if err != nil {
+		return resultJSON(importResult{OK: false, Error: err.Error()})
+	}
+	return adoptProfile(profile)
 }

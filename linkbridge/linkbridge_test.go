@@ -187,3 +187,32 @@ func TestExtensionReadOnly(t *testing.T) {
 		t.Fatalf("扩展进程订阅导入应被拒绝（且不发网络请求）: %s", out)
 	}
 }
+
+// 多条来源：导入两条、删一条，另一条节点保留；状态只显示脱敏标识。
+func TestDeleteSource(t *testing.T) {
+	resetCore(t)
+	importOK(t, "", fakeSS+"#假节点甲\n")
+	importOK(t, "", "trojan://password@example.com:443#假节点乙\n")
+	var st map[string]any
+	if err := json.Unmarshal([]byte(StatusJSON()), &st); err != nil {
+		t.Fatal(err)
+	}
+	sources, _ := st["sources"].([]any)
+	if len(sources) != 2 || st["nodeCount"].(float64) != 2 {
+		t.Fatalf("应有 2 条来源 2 个节点: %v", st)
+	}
+	first, _ := sources[0].(map[string]any)
+	if errText := DeleteSource(first["id"].(string)); errText != "" {
+		t.Fatal(errText)
+	}
+	if err := json.Unmarshal([]byte(StatusJSON()), &st); err != nil {
+		t.Fatal(err)
+	}
+	sources, _ = st["sources"].([]any)
+	if len(sources) != 1 || st["nodeCount"].(float64) != 1 {
+		t.Fatalf("删一条后应剩 1 条 1 节点: %v", st)
+	}
+	if errText := DeleteSource("不存在"); errText == "" {
+		t.Fatal("删不存在的来源应报错")
+	}
+}

@@ -35,6 +35,14 @@ enum GoBridge {
 
     static func clearProfile() -> String { LinkbridgeClearProfile() }
 
+    /// 删除一条订阅/手动导入（id 来自 status 的 sources）。
+    static func deleteSource(id: String) -> String { LinkbridgeDeleteSource(id) }
+
+    /// 重新抓取一条订阅刷新（长按菜单「更新」）。阻塞调用，放后台队列。
+    static func updateSource(id: String) -> [String: Any] {
+        parseJSON(LinkbridgeUpdateSource(id))
+    }
+
     /// {configured,readOnly,hasProfile,profileName,source,nodeCount,
     ///  skippedCount,mode,selectedNode,hasSingBoxConfig,generatorReady,
     ///  generatedNodeCount,generateSkippedCount,lastError}

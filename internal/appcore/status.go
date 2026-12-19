@@ -1,6 +1,7 @@
 package appcore
 
 import (
+	"linkgo/internal/configimport"
 	"net"
 	"path/filepath"
 	"runtime"
@@ -31,6 +32,8 @@ type Status struct {
 	MixedPort  int      `json:"mixedPort"`
 
 	Profile *ProfileInfo `json:"profile"` // nil = 还没有导入
+	// Sources 每条订阅/手动导入的脱敏摘要（只显示域名，不含链接）。
+	Sources []SourceInfo `json:"sources"`
 	Nodes   []NodeInfo   `json:"nodes"`
 	// SelectedTag 当前选中节点 tag（"auto" = 自动选最快，空 = 第一个可用节点）。
 	SelectedTag  string         `json:"selectedTag"`
@@ -61,6 +64,19 @@ type ProfileInfo struct {
 	HasSubscription bool   `json:"hasSubscription"`
 }
 
+// SourceInfo 是一条订阅/手动导入的脱敏摘要（不含订阅链接/token）。
+type SourceInfo struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`  // subscription / manual
+	Label     string `json:"label"` // 订阅域名或「手动导入」
+	NodeCount int    `json:"nodeCount"`
+	// 订阅流量/到期（响应头有才填，0=没有，界面不编数字）。
+	Upload   int64 `json:"upload,omitempty"`
+	Download int64 `json:"download,omitempty"`
+	Total    int64 `json:"total,omitempty"`
+	Expire   int64 `json:"expire,omitempty"`
+}
+
 // NodeInfo 是节点列表一项（不含凭据）。
 type NodeInfo struct {
 	Name       string `json:"name"`
@@ -68,6 +84,7 @@ type NodeInfo struct {
 	Server     string `json:"server"`
 	Port       int    `json:"port"`
 	Tag        string `json:"tag,omitempty"` // 可用节点才有
+	SourceID   string `json:"sourceId"`      // 属于哪条订阅/手动导入（分组展开用）
 	Usable     bool   `json:"usable"`
 	SkipReason string `json:"skipReason,omitempty"`
 	// DelayState: 空=未测，ok/timeout/failed。DelayMs 仅 ok 时有。
@@ -132,6 +149,7 @@ func (c *Core) Status() Status {
 		ShareAddrs:         lanShareAddrs(c.opts.SharePort),
 		MixedPort:          c.opts.MixedPort,
 		SelectedTag:        c.selectedTag,
+		Sources:            []SourceInfo{},
 		Nodes:              []NodeInfo{},
 		Skipped:            []SkippedInfo{},
 		SkipCounts:         map[string]int{},
@@ -150,13 +168,35 @@ func (c *Core) Status() Status {
 		st.StateText = "未连接"
 	}
 
+	for _, src := range c.sources {
+		if src.Profile == nil {
+			continue
+		}
+		si := SourceInfo{
+			ID:        src.ID,
+			Kind:      configimport.SourceKind(src.Profile),
+			Label:     configimport.SourceLabel(src.Profile),
+			NodeCount: len(src.Profile.Nodes),
+		}
+		if sub := src.Profile.Subscription; sub != nil {
+			si.Upload, si.Download, si.Total, si.Expire =
+				sub.Upload, sub.Download, sub.Total, sub.Expire
+		}
+		st.Sources = append(st.Sources, si)
+	}
 	if c.profile != nil {
+		hasSub := false
+		for _, src := range c.sources {
+			if configimport.SourceKind(src.Profile) == "subscription" {
+				hasSub = true
+			}
+		}
 		st.Profile = &ProfileInfo{
 			Name:            c.profile.Name,
 			Source:          string(c.profile.Source),
 			DetectedFormat:  string(c.profile.DetectedFormat),
 			NodeCount:       len(c.profile.Nodes),
-			HasSubscription: c.profile.SourceURL != "",
+			HasSubscription: hasSub,
 		}
 		st.Warnings = append(st.Warnings, c.profile.Warnings...)
 	}
@@ -182,8 +222,30 @@ func (c *Core) Status() Status {
 
 	if c.profile != nil {
 		gi, si := 0, 0
-		for _, node := range c.profile.Nodes {
-			info := NodeInfo{Name: node.Name, Protocol: node.Protocol, Server: node.Server, Port: node.Port}
+		// 按来源顺序遍历（合并视图同序），给每个节点标所属来源，
+		// 面板按订阅分组展开/收起。
+		type sourcedNode struct {
+			sourceID string
+			node     configimport.Node
+		}
+		var ordered []sourcedNode
+		for _, src := range c.sources {
+			if src.Profile == nil {
+				continue
+			}
+			for _, node := range src.Profile.Nodes {
+				ordered = append(ordered, sourcedNode{src.ID, node})
+			}
+		}
+		if len(ordered) != len(c.profile.Nodes) {
+			ordered = ordered[:0]
+			for _, node := range c.profile.Nodes {
+				ordered = append(ordered, sourcedNode{"", node})
+			}
+		}
+		for _, sn := range ordered {
+			node := sn.node
+			info := NodeInfo{Name: node.Name, Protocol: node.Protocol, Server: node.Server, Port: node.Port, SourceID: sn.sourceID}
 			if gi < len(generated) && generated[gi].Name == node.Name {
 				info.Usable = true
 				info.Tag = generated[gi].Tag

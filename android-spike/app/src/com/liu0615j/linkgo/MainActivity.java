@@ -10,7 +10,12 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.graphics.Typeface;
 import android.text.InputType;
+import android.text.Spannable;
+import android.text.SpannableStringBuilder;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -29,6 +34,8 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -72,6 +79,7 @@ public class MainActivity extends Activity {
     private EditText urlInput;
     private EditText pasteInput;
     private TextView configSummary;
+    private LinearLayout sourceList;
     private LinearLayout nodeList;
     private Button delayButton;
     private boolean delayTesting;
@@ -133,7 +141,7 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(Color.WHITE);
 
         TextView title = new TextView(this);
-        title.setText("链行 LinkGo（试用版 0.1.27）");
+        title.setText("链行 LinkGo（试用版 0.1.31）");
         title.setTextSize(20);
         title.setTextColor(Color.BLACK);
         title.setPadding(dp(16), dp(14), dp(16), dp(10));
@@ -233,9 +241,8 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
         p.addView(modes);
-        p.addView(label("规则模式试用版说明：私有网段直连、其余走代理；"
-                + "国内直连规则集还没接入。软件里没有内置节点，"
-                + "不导入就连不了。", 13));
+        p.addView(label("规则模式：国内网站直连、国外走代理，"
+                + "私有网段直连。软件里没有内置节点，不导入就连不了。", 13));
         return p;
     }
 
@@ -282,6 +289,10 @@ public class MainActivity extends Activity {
         Button importUrl = button("导入订阅");
         importUrl.setOnClickListener(v -> importSubscription());
         p.addView(importUrl);
+        Button scanImport = button("扫码导入");
+        scanImport.setOnClickListener(v -> startScanImport());
+        p.addView(scanImport);
+        p.addView(label("扫订阅或节点的二维码导入，扫到的内容不会显示在页面上。", 13));
 
         p.addView(label("或粘贴节点 / Clash 配置", 16));
         pasteInput = new EditText(this);
@@ -297,12 +308,20 @@ public class MainActivity extends Activity {
             importText(content);
         });
         p.addView(importPaste);
+        p.addView(label("导入新的不会删旧的；同一订阅链接重复导入会更新那一条。", 13));
+
+        p.addView(label("我的订阅 / 配置", 16));
+        sourceList = new LinearLayout(this);
+        sourceList.setOrientation(LinearLayout.VERTICAL);
+        p.addView(sourceList);
+        p.addView(label("点击订阅可以折叠和展开子节点；右边 ↻ 更新订阅；长按订阅行弹出菜单，可测试、更新、删除。"
+                + "这里只显示订阅域名，不显示完整链接。", 13));
 
         configSummary = label("", 14);
         p.addView(configSummary);
-        p.addView(label("节点（点选一个，或选自动）", 16));
+        p.addView(label("节点选择", 16));
         delayButton = button("测延迟");
-        delayButton.setOnClickListener(v -> testDelays());
+        delayButton.setOnClickListener(v -> testDelays(null));
         p.addView(delayButton);
         p.addView(label("点「测延迟」测全部可用节点，测完按快慢排（数字越小越快）。"
                 + "延迟是直连节点服务器的连接时间，仅供参考；"
@@ -322,14 +341,59 @@ public class MainActivity extends Activity {
             toast("先粘贴订阅链接");
             return;
         }
+        importSubscriptionUrl(url);
+    }
+
+    /** 扫码导入入口：先要相机权限，拒绝就中文提示，不打开扫码页。 */
+    private void startScanImport() {
+        urlInput.setText("");
+        pasteInput.setText("");
+        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(
+                "android.permission.CAMERA") != 0) {
+            requestPermissions(new String[]{"android.permission.CAMERA"}, 4);
+            return;
+        }
+        startActivityForResult(new Intent(this, ScanActivity.class), 3);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 4) {
+            if (grantResults.length > 0 && grantResults[0] == 0) {
+                startActivityForResult(new Intent(this, ScanActivity.class), 3);
+            } else {
+                toast("没给相机权限，扫不了码。可以到系统设置里允许链行用相机，或粘贴导入");
+            }
+        }
+    }
+
+    /**
+     * 扫到的内容走现有导入链路：http/https 当订阅链接抓取，
+     * 其余当节点/配置文本导入。内容不显示、不写日志、不进数据页。
+     */
+    private void importScanned(String text) {
+        if (text == null || text.trim().isEmpty()) {
+            toast("没扫到内容，再试一次");
+            return;
+        }
+        String content = text.trim();
+        String lower = content.toLowerCase(java.util.Locale.ROOT);
+        if ((lower.startsWith("http://") || lower.startsWith("https://"))
+                && !content.contains("\n")) {
+            importSubscriptionUrl(content);
+        } else {
+            importText(content);
+        }
+    }
+
+    private void importSubscriptionUrl(String url) {
         toast("正在抓取订阅…");
         new Thread(() -> {
             try {
                 String content = Linkgocore.fetchContent(url);
-                runOnUiThread(() -> {
-                    prefs.edit().putString("url", url).apply();
-                    importText(content);
-                });
+                runOnUiThread(() -> importText(content, url));
             } catch (Throwable t) {
                 runOnUiThread(() -> toast("导入失败：" + t.getMessage()));
             }
@@ -337,39 +401,493 @@ public class MainActivity extends Activity {
     }
 
     private void importText(String content) {
+        importText(content, null);
+    }
+
+    /**
+     * 导入一条来源：订阅链接（url 非空）同一链接重复导入刷新那一条，
+     * 手动粘贴/扫码文本每次新增一条；已有订阅保留，可单独删除。
+     * url 只存本机 prefs，界面只显示域名，绝不显示完整链接。
+     */
+    private void importText(String content, String url) {
         if (content == null || content.trim().isEmpty()) {
             toast("内容是空的");
             return;
         }
         try {
-            String json = Linkgocore.summarize(content);
-            prefs.edit().putString("content", content)
-                    .putString("selectedTag", "").putString("selectedName", "").apply();
-            summary = new JSONObject(json);
+            // 先校验能解析再保存，坏内容不进来源列表。
+            JSONObject one = new JSONObject(Linkgocore.summarize(content));
+            JSONArray sources = loadSources();
+            boolean refreshed = false;
+            if (url != null && !url.isEmpty()) {
+                for (int i = 0; i < sources.length(); i++) {
+                    JSONObject src = sources.optJSONObject(i);
+                    if (src != null && url.equals(src.optString("url"))) {
+                        src.put("content", content);
+                        refreshed = true;
+                        break;
+                    }
+                }
+            }
+            if (!refreshed) {
+                JSONObject src = new JSONObject();
+                src.put("id", "src-" + System.nanoTime());
+                src.put("kind", url != null && !url.isEmpty() ? "subscription" : "manual");
+                src.put("url", url == null ? "" : url);
+                src.put("content", content);
+                sources.put(src);
+            }
+            saveSources(sources);
             delays.clear();
-            rebuildNodeList();
-            refreshHome();
-            toast("导入完成：" + summary.optInt("usableCount") + " 个可用节点");
+            refreshSummary();
+            toast((refreshed ? "订阅已更新：" : "导入完成：")
+                    + one.optInt("usableCount") + " 个可用节点");
             if (LinkVpnService.isRunning() || LinkVpnService.isConnecting()) applyConfigAndStart();
         } catch (Throwable t) {
             toast("导入失败：" + t.getMessage());
         }
     }
 
-    private void refreshSummary() {
+    // ---------- 多条来源（订阅/手动导入）存储与合并 ----------
+    // AAR 未重打（本机无 NDK/go1.26），合并在 Java 层做：摘要逐条
+    // Summarize 后合并、配置逐条 generateAndroidConfig 后合并出站；
+    // core.go 已同步 SummarizeMulti/GenerateAndroidConfigMulti，
+    // AAR 重打后改调核心入口，结果一致。
+
+    /** 读来源列表；旧版单份 content/url 自动迁移成一条。 */
+    private JSONArray loadSources() {
+        try {
+            String raw = prefs.getString("sources", "");
+            if (!raw.isEmpty()) return new JSONArray(raw);
+        } catch (Throwable ignored) {
+        }
+        JSONArray sources = new JSONArray();
         String content = prefs.getString("content", "");
-        if (content.isEmpty()) {
+        if (!content.isEmpty()) {
+            try {
+                String url = prefs.getString("url", "");
+                JSONObject src = new JSONObject();
+                src.put("id", "src-legacy");
+                src.put("kind", url.isEmpty() ? "manual" : "subscription");
+                src.put("url", url);
+                src.put("content", content);
+                sources.put(src);
+            } catch (Throwable ignored) {
+            }
+        }
+        return sources;
+    }
+
+    private void saveSources(JSONArray sources) {
+        SharedPreferences.Editor e = prefs.edit()
+                .putString("sources", sources.toString());
+        // 同步旧字段供降级旧版读第一条（多条时旧版只看到第一条）。
+        JSONObject first = sources.optJSONObject(0);
+        if (first == null) {
+            e.remove("content").remove("url");
+        } else {
+            e.putString("content", first.optString("content"));
+            String url = first.optString("url");
+            if (url.isEmpty()) e.remove("url"); else e.putString("url", url);
+        }
+        e.apply();
+    }
+
+    /** 脱敏标识：订阅只显示域名，绝不显示完整链接/token。 */
+    private String sourceHost(JSONObject src) {
+        String url = src == null ? "" : src.optString("url");
+        try {
+            String host = new java.net.URL(url).getHost();
+            if (host != null && !host.isEmpty()) return host;
+        } catch (Throwable ignored) {
+        }
+        return "订阅";
+    }
+
+    private String uniqueTag(String base, java.util.Set<String> used) {
+        String tag = base == null ? "" : base.trim();
+        if (tag.isEmpty()) tag = "node";
+        if (!used.contains(tag)) {
+            used.add(tag);
+            return tag;
+        }
+        for (int i = 2; ; i++) {
+            String candidate = tag + " (" + i + ")";
+            if (!used.contains(candidate)) {
+                used.add(candidate);
+                return candidate;
+            }
+        }
+    }
+
+    private java.util.Set<String> reservedTags() {
+        java.util.Set<String> used = new java.util.HashSet<>();
+        String[] reserved = {"proxy", "auto", "direct", "block", "mixed-in",
+                "lan-in", "dns-direct", "dns-remote", "dns-fakeip",
+                "geosite-cn", "geoip-cn"};
+        for (String r : reserved) used.add(r);
+        return used;
+    }
+
+    /** 合并各条摘要；节点 tag 按 singboxgen 同规则重算去重。 */
+    private JSONObject mergedSummary(JSONArray sources) throws Exception {
+        JSONObject merged = new JSONObject();
+        JSONArray nodes = new JSONArray();
+        JSONArray warnings = new JSONArray();
+        int nodeCount = 0, usableCount = 0, skippedCount = 0;
+        java.util.Set<String> used = reservedTags();
+        for (int i = 0; i < sources.length(); i++) {
+            JSONObject src = sources.optJSONObject(i);
+            if (src == null) continue;
+            JSONObject one = new JSONObject(
+                    Linkgocore.summarize(src.optString("content")));
+            src.put("nodeCount", one.optInt("nodeCount"));
+            nodeCount += one.optInt("nodeCount");
+            usableCount += one.optInt("usableCount");
+            skippedCount += one.optInt("skippedCount");
+            JSONArray w = one.optJSONArray("warnings");
+            if (w != null) for (int j = 0; j < w.length(); j++) warnings.put(w.optString(j));
+            JSONArray ns = one.optJSONArray("nodes");
+            if (ns == null) continue;
+            for (int j = 0; j < ns.length(); j++) {
+                JSONObject n = ns.optJSONObject(j);
+                if (n == null) continue;
+                n.put("sourceId", src.optString("id"));
+                if (n.optBoolean("usable")) {
+                    String base = n.optString("name").trim();
+                    if (base.isEmpty()) {
+                        base = n.optString("protocol") + "-"
+                                + n.optString("server") + ":" + n.optInt("port");
+                    }
+                    n.put("tag", uniqueTag(base, used));
+                }
+                nodes.put(n);
+            }
+        }
+        merged.put("nodeCount", nodeCount);
+        merged.put("usableCount", usableCount);
+        merged.put("skippedCount", skippedCount);
+        merged.put("nodes", nodes);
+        merged.put("warnings", warnings);
+        return merged;
+    }
+
+    /** 合并各条生成配置：节点出站合并去重，selector/urltest 重建。 */
+    private String mergedConfig(JSONArray sources, String mode, boolean share)
+            throws Exception {
+        JSONObject base = null;
+        JSONArray nodeOutbounds = new JSONArray();
+        JSONArray nodeTags = new JSONArray();
+        java.util.Set<String> used = reservedTags();
+        Throwable firstError = null;
+        for (int i = 0; i < sources.length(); i++) {
+            JSONObject src = sources.optJSONObject(i);
+            if (src == null) continue;
+            JSONObject cfg;
+            try {
+                cfg = new JSONObject(Linkgocore.generateAndroidConfig(
+                        src.optString("content"), mode, "auto", share, ""));
+            } catch (Throwable t) {
+                // 这一条全部节点不支持时跳过它，其他条照常连接；
+                // 摘要里已明示跳过计数。
+                if (firstError == null) firstError = t;
+                continue;
+            }
+            if (base == null) base = cfg;
+            JSONArray outbounds = cfg.optJSONArray("outbounds");
+            if (outbounds == null) continue;
+            for (int j = 0; j < outbounds.length(); j++) {
+                JSONObject ob = outbounds.optJSONObject(j);
+                if (ob == null) continue;
+                String type = ob.optString("type");
+                if ("selector".equals(type) || "urltest".equals(type)
+                        || "direct".equals(type) || "block".equals(type)) {
+                    continue;
+                }
+                String tag = uniqueTag(ob.optString("tag"), used);
+                ob.put("tag", tag);
+                nodeTags.put(tag);
+                nodeOutbounds.put(ob);
+            }
+        }
+        if (base == null || nodeTags.length() == 0) {
+            throw new IllegalStateException(firstError == null
+                    ? "没有可用节点" : String.valueOf(firstError.getMessage()));
+        }
+        String selectedTag = prefs.getString("selectedTag", "");
+        boolean selectedExists = false;
+        for (int i = 0; i < nodeTags.length(); i++) {
+            if (nodeTags.optString(i).equals(selectedTag)) selectedExists = true;
+        }
+        JSONArray outbounds = new JSONArray();
+        JSONArray baseOutbounds = base.optJSONArray("outbounds");
+        if (baseOutbounds != null) {
+            for (int j = 0; j < baseOutbounds.length(); j++) {
+                JSONObject ob = baseOutbounds.optJSONObject(j);
+                if (ob == null) continue;
+                String type = ob.optString("type");
+                if ("selector".equals(type)) {
+                    JSONArray members = new JSONArray();
+                    members.put("auto");
+                    for (int k = 0; k < nodeTags.length(); k++) members.put(nodeTags.optString(k));
+                    ob.put("outbounds", members);
+                    ob.put("default", selectedExists ? selectedTag : "auto");
+                    outbounds.put(ob);
+                } else if ("urltest".equals(type)) {
+                    ob.put("outbounds", nodeTags);
+                    outbounds.put(ob);
+                } else if ("direct".equals(type) || "block".equals(type)) {
+                    outbounds.put(ob);
+                }
+            }
+        }
+        for (int j = 0; j < nodeOutbounds.length(); j++) {
+            outbounds.put(nodeOutbounds.optJSONObject(j));
+        }
+        base.put("outbounds", outbounds);
+        return base.toString();
+    }
+
+    // 展开状态：默认收起，记住上次展开的订阅 id（逗号分隔存 prefs）。
+    private java.util.Set<String> expandedSources() {
+        java.util.Set<String> set = new java.util.HashSet<>();
+        String raw = prefs.getString("expandedSources", "");
+        if (!raw.isEmpty()) {
+            for (String id : raw.split(",")) if (!id.isEmpty()) set.add(id);
+        }
+        return set;
+    }
+
+    private void saveExpanded(java.util.Set<String> set) {
+        prefs.edit().putString("expandedSources",
+                android.text.TextUtils.join(",", set)).apply();
+    }
+
+    /**
+     * 配置页订阅分组：订阅行默认收起，点行展开/收起它的节点，
+     * 长按行弹出菜单（测试延迟/更新订阅/删除，删除红色在最下面）。
+     */
+    private void rebuildSourceList(JSONArray sources) {
+        if (sourceList == null) return;
+        sourceList.removeAllViews();
+        if (sources.length() == 0) {
+            sourceList.addView(label("还没有订阅，在上面粘贴你的订阅链接导入。", 14));
+            return;
+        }
+        String selectedTag = prefs.getString("selectedTag", "");
+        java.util.Set<String> expanded = expandedSources();
+        int subNo = 0, manualNo = 0;
+        for (int i = 0; i < sources.length(); i++) {
+            JSONObject src = sources.optJSONObject(i);
+            if (src == null) continue;
+            boolean isSub = "subscription".equals(src.optString("kind"));
+            final String title = isSub
+                    ? "订阅 " + (++subNo) + " · " + sourceHost(src)
+                    : "手动导入 " + (++manualNo);
+            final String id = src.optString("id");
+            final int count = src.optInt("nodeCount");
+            final boolean open = expanded.contains(id);
+            Button header = button((open ? "▾ " : "▸ ") + title
+                    + "（" + count + " 个节点）");
+            header.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            header.setOnClickListener(v -> {
+                java.util.Set<String> set = expandedSources();
+                if (set.contains(id)) set.remove(id); else set.add(id);
+                saveExpanded(set);
+                rebuildSourceList(loadSources());
+            });
+            header.setOnLongClickListener(v -> {
+                showSourceMenu(src, title, count);
+                return true;
+            });
+            LinearLayout headerRow = new LinearLayout(this);
+            headerRow.setOrientation(LinearLayout.HORIZONTAL);
+            headerRow.setGravity(Gravity.CENTER_VERTICAL);
+            headerRow.addView(header, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (isSub) {
+                Button refresh = button("↻");
+                refresh.setTextColor(Color.rgb(29, 78, 216));
+                refresh.setContentDescription("更新订阅");
+                refresh.setOnClickListener(v -> {
+                    toast("正在更新订阅…");
+                    importSubscriptionUrl(src.optString("url"));
+                });
+                headerRow.addView(refresh);
+            }
+            sourceList.addView(headerRow);
+            if (!open || summary == null) continue;
+            JSONArray nodes = summary.optJSONArray("nodes");
+            if (nodes == null) continue;
+            List<Integer> order = new ArrayList<>();
+            for (int j = 0; j < nodes.length(); j++) {
+                JSONObject n = nodes.optJSONObject(j);
+                if (n != null && id.equals(n.optString("sourceId"))) order.add(j);
+            }
+            Collections.sort(order, new Comparator<Integer>() {
+                @Override public int compare(Integer a, Integer b) {
+                    JSONObject na = nodes.optJSONObject(a);
+                    JSONObject nb = nodes.optJSONObject(b);
+                    int ra = delayRank(na, a), rb = delayRank(nb, b);
+                    if (ra != rb) return ra - rb;
+                    if (ra == 0) {
+                        long d = delays.get(a).ms - delays.get(b).ms;
+                        if (d != 0) return d < 0 ? -1 : 1;
+                    }
+                    return a - b;
+                }
+            });
+            for (int idx : order) {
+                JSONObject n = nodes.optJSONObject(idx);
+                if (n != null) sourceList.addView(nodeButton(idx, n, selectedTag));
+            }
+        }
+    }
+
+    /** 长按订阅行菜单：测试/更新（订阅才有）/删除（红色最下面，删前确认）。 */
+    private void showSourceMenu(JSONObject src, String title, int count) {
+        final String id = src.optString("id");
+        boolean isSub = "subscription".equals(src.optString("kind"));
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(8), dp(8), dp(8), dp(8));
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(title).setView(box).create();
+        Button test = button("测试延迟");
+        test.setOnClickListener(v -> {
+            dialog.dismiss();
+            java.util.Set<String> set = expandedSources();
+            set.add(id);
+            saveExpanded(set);
+            rebuildSourceList(loadSources());
+            testDelays(id);
+        });
+        box.addView(test);
+        if (isSub) {
+            Button update = button("更新订阅");
+            update.setOnClickListener(v -> {
+                dialog.dismiss();
+                toast("正在更新订阅…");
+                importSubscriptionUrl(src.optString("url"));
+            });
+            box.addView(update);
+        }
+        Button del = button("删除");
+        del.setTextColor(Color.rgb(220, 38, 38));
+        del.setOnClickListener(v -> {
+            dialog.dismiss();
+            new AlertDialog.Builder(this)
+                    .setTitle("删除这一条？")
+                    .setMessage("确定删除「" + title + "」吗？它的 " + count
+                            + " 个节点会一起删掉，其他订阅不受影响。"
+                            + ((LinkVpnService.isRunning() || LinkVpnService.isConnecting())
+                                    ? "现在连接中，删除后会重新连接；删完没有节点就会断开。"
+                                    : ""))
+                    .setPositiveButton("删除", (d, w) -> deleteSource(id))
+                    .setNegativeButton("取消", null).show();
+        });
+        box.addView(del);
+        dialog.show();
+    }
+
+    private RadioButton nodeButton(int i, JSONObject n, String selectedTag) {
+        String name = n.optString("name");
+        String tag = n.optString("tag");
+        boolean usable = n.optBoolean("usable");
+        boolean selected = usable && !tag.isEmpty() && tag.equals(selectedTag);
+        RadioButton rb = new RadioButton(this);
+        String delayText = "";
+        if (usable) {
+            DelayResult d = delays.get(i);
+            if (d == null) delayText = "　未测";
+            else if ("ok".equals(d.state)) delayText = "　" + d.ms + "ms";
+            else if ("timeout".equals(d.state)) delayText = "　超时";
+            else delayText = "　失败";
+        }
+        SpannableStringBuilder label = new SpannableStringBuilder(
+                (selected ? "✓ " : "") + name + "（" + n.optString("protocol") + "）");
+        if (!delayText.isEmpty()) {
+            int start = label.length();
+            label.append(delayText);
+            int color = Color.rgb(136, 136, 136);
+            DelayResult d = delays.get(i);
+            if (d != null && "ok".equals(d.state)) {
+                color = d.ms < 300 ? Color.rgb(22, 163, 74)
+                        : (d.ms < 800 ? Color.rgb(217, 119, 6) : Color.rgb(220, 38, 38));
+            }
+            label.setSpan(new ForegroundColorSpan(color), start, label.length(),
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            label.setSpan(new StyleSpan(Typeface.BOLD), start, label.length(),
+                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (!usable) label.append("\n").append(n.optString("skipReason"));
+        rb.setText(label);
+        rb.setEnabled(usable && !tag.isEmpty());
+        rb.setChecked(selected);
+        styleSelected(rb, selected);
+        rb.setOnClickListener(v -> selectNode(tag, name));
+        return rb;
+    }
+
+    private void deleteSource(String id) {
+        JSONArray sources = loadSources();
+        JSONArray kept = new JSONArray();
+        for (int i = 0; i < sources.length(); i++) {
+            JSONObject src = sources.optJSONObject(i);
+            if (src != null && !id.equals(src.optString("id"))) kept.put(src);
+        }
+        if (kept.length() == sources.length()) {
+            toast("这条订阅已经不在了");
+            return;
+        }
+        saveSources(kept);
+        delays.clear();
+        refreshSummary();
+        boolean running = LinkVpnService.isRunning() || LinkVpnService.isConnecting();
+        if (running && kept.length() == 0) {
+            stopVpn();
+            toast("已删除，没有节点了，已断开连接");
+        } else {
+            toast("已删除");
+            if (running) applyConfigAndStart();
+        }
+        refreshHome();
+    }
+
+    private void refreshSummary() {
+        JSONArray sources = loadSources();
+        if (sources.length() == 0) {
             summary = null;
+            rebuildSourceList(sources);
             rebuildNodeList();
             refreshHome();
             return;
         }
         try {
-            summary = new JSONObject(Linkgocore.summarize(content));
+            summary = mergedSummary(sources);
+            // 选中节点已被删（或 tag 变化）时回自动选择。
+            String selectedTag = prefs.getString("selectedTag", "");
+            if (!selectedTag.isEmpty()) {
+                boolean exists = false;
+                JSONArray nodes = summary.optJSONArray("nodes");
+                if (nodes != null) {
+                    for (int i = 0; i < nodes.length(); i++) {
+                        JSONObject n = nodes.optJSONObject(i);
+                        if (n != null && selectedTag.equals(n.optString("tag"))) {
+                            exists = true;
+                        }
+                    }
+                }
+                if (!exists) {
+                    prefs.edit().putString("selectedTag", "")
+                            .putString("selectedName", "").apply();
+                }
+            }
         } catch (Throwable t) {
             summary = null;
             configSummary.setText("已保存的配置解析失败：" + t.getMessage());
         }
+        rebuildSourceList(sources);
         rebuildNodeList();
         refreshHome();
     }
@@ -403,49 +921,6 @@ public class MainActivity extends Activity {
         styleSelected(auto, autoSelected);
         auto.setOnClickListener(v -> selectNode("", ""));
         nodeList.addView(auto);
-
-        JSONArray nodes = summary.optJSONArray("nodes");
-        if (nodes == null) return;
-        List<Integer> order = new ArrayList<>();
-        for (int i = 0; i < nodes.length(); i++) order.add(i);
-        Collections.sort(order, new Comparator<Integer>() {
-            @Override public int compare(Integer a, Integer b) {
-                JSONObject na = nodes.optJSONObject(a);
-                JSONObject nb = nodes.optJSONObject(b);
-                int ra = delayRank(na, a), rb = delayRank(nb, b);
-                if (ra != rb) return ra - rb;
-                if (ra == 0) {
-                    long d = delays.get(a).ms - delays.get(b).ms;
-                    if (d != 0) return d < 0 ? -1 : 1;
-                }
-                return a - b;
-            }
-        });
-        for (int i : order) {
-            JSONObject n = nodes.optJSONObject(i);
-            if (n == null) continue;
-            String name = n.optString("name");
-            String tag = n.optString("tag");
-            boolean usable = n.optBoolean("usable");
-            boolean selected = usable && !tag.isEmpty() && tag.equals(selectedTag);
-            RadioButton rb = new RadioButton(this);
-            String delayText = "";
-            if (usable) {
-                DelayResult d = delays.get(i);
-                if (d == null) delayText = "　未测";
-                else if ("ok".equals(d.state)) delayText = "　" + d.ms + "ms";
-                else if ("timeout".equals(d.state)) delayText = "　超时";
-                else delayText = "　失败";
-            }
-            rb.setText((selected ? "✓ " : "") + name + "（" + n.optString("protocol") + "）"
-                    + delayText
-                    + (usable ? "" : "\n" + n.optString("skipReason")));
-            rb.setEnabled(usable && !tag.isEmpty());
-            rb.setChecked(selected);
-            styleSelected(rb, selected);
-            rb.setOnClickListener(v -> selectNode(tag, name));
-            nodeList.addView(rb);
-        }
     }
 
     private void styleSelected(RadioButton rb, boolean selected) {
@@ -462,7 +937,7 @@ public class MainActivity extends Activity {
     }
 
     /** 与电脑版一致：并发 TCP 连接 server:port 计时，超时 3 秒。 */
-    private void testDelays() {
+    private void testDelays(String onlySourceId) {
         if (delayTesting) return;
         if (summary == null) {
             toast("还没有可用节点，先导入订阅或节点再测延迟");
@@ -474,6 +949,8 @@ public class MainActivity extends Activity {
             for (int i = 0; i < nodes.length(); i++) {
                 JSONObject n = nodes.optJSONObject(i);
                 if (n != null && n.optBoolean("usable")
+                        && (onlySourceId == null
+                                || onlySourceId.equals(n.optString("sourceId")))
                         && !n.optString("server").isEmpty() && n.optInt("port") > 0) {
                     targets.add(i);
                 }
@@ -518,12 +995,13 @@ public class MainActivity extends Activity {
             try { latch.await(); } catch (InterruptedException ignored) {}
             pool.shutdownNow();
             runOnUiThread(() -> {
-                delays.clear();
+                if (onlySourceId == null) delays.clear();
                 delays.putAll(results);
                 delayTesting = false;
                 delayButton.setEnabled(true);
                 delayButton.setText("测延迟");
                 rebuildNodeList();
+                rebuildSourceList(loadSources());
                 int ok = 0;
                 for (DelayResult d : results.values()) if ("ok".equals(d.state)) ok++;
                 toast("延迟测完，已按快慢排（" + ok + "/" + targets.size() + " 个连得上）");
@@ -534,6 +1012,7 @@ public class MainActivity extends Activity {
     private void selectNode(String tag, String name) {
         prefs.edit().putString("selectedTag", tag).putString("selectedName", name).apply();
         rebuildNodeList();
+        rebuildSourceList(loadSources());
         refreshHome();
         if (LinkVpnService.isRunning() || LinkVpnService.isConnecting()) applyConfigAndStart();
     }
@@ -548,10 +1027,10 @@ public class MainActivity extends Activity {
         Button clear = button("清除已导入配置");
         clear.setOnClickListener(v -> new AlertDialog.Builder(this)
                 .setTitle("清除配置？")
-                .setMessage("会断开连接并删掉已导入的订阅和节点。")
+                .setMessage("会断开连接并删掉全部已导入的订阅和节点。")
                 .setPositiveButton("清除", (d, w) -> {
                     stopVpn();
-                    prefs.edit().remove("content").remove("url")
+                    prefs.edit().remove("content").remove("url").remove("sources")
                             .remove("selectedTag").remove("selectedName").apply();
                     urlInput.setText("");
                     pasteInput.setText("");
@@ -607,7 +1086,7 @@ public class MainActivity extends Activity {
         shareInfo = label("", 14);
         p.addView(shareInfo);
         p.addView(label("关于", 16));
-        p.addView(label("链行 LinkGo（工作名）试用版 0.1.27，未真机验证，"
+        p.addView(label("链行 LinkGo（工作名）试用版 0.1.31，未真机验证，"
                 + "不能给客户使用。内核 sing-box（GPL-3.0），"
                 + "关于与许可证见随包说明。软件不内置节点、不设账号后台。", 13));
         return p;
@@ -668,7 +1147,7 @@ public class MainActivity extends Activity {
             stopVpn();
             return;
         }
-        if (prefs.getString("content", "").isEmpty()) {
+        if (loadSources().length() == 0) {
             toast("还没有节点，先到「配置」导入");
             selectTab(1);
             return;
@@ -694,13 +1173,17 @@ public class MainActivity extends Activity {
         } else if (requestCode == 1) {
             StepLog.step(this, "3 VPN 授权被拒绝");
             toast("VPN 授权被拒绝，无法连接");
+        } else if (requestCode == 3 && resultCode == RESULT_OK && data != null) {
+            importScanned(data.getStringExtra(ScanActivity.EXTRA_TEXT));
+        } else if (requestCode == 3) {
+            toast("已取消扫码");
         }
     }
 
     /** 生成配置写入内部文件并启动/重载服务。失败如实提示，不假装已连接。 */
     private void applyConfigAndStart() {
-        String content = prefs.getString("content", "");
-        if (content.isEmpty()) return;
+        JSONArray sources = loadSources();
+        if (sources.length() == 0) return;
         try {
             // 界面「自动选最快」存的是空 selectedTag，但核心约定空 =
             // 第一个可用节点、"auto" 才是 urltest 自动选最快（与电脑版
@@ -713,13 +1196,11 @@ public class MainActivity extends Activity {
             // 规则集、无 FakeIP），且 selector 启动先读 cache 里的
             // selected、命中就忽略配置 default，界面显示手动节点、
             // 内核可能实际连别的节点且无日志。
-            String config = Linkgocore.generateAndroidConfig(
-                    content,
+            String config = mergedConfig(sources,
                     prefs.getString("mode", "rule"),
-                    selectedTag.isEmpty() ? "auto" : selectedTag,
-                    prefs.getBoolean("share", false),
-                    "");
-            config = applyAndroidConfigFixes(config, !selectedTag.isEmpty());
+                    prefs.getBoolean("share", false));
+            config = applyAndroidConfigFixes(config, !selectedTag.isEmpty(),
+                    prefs.getString("mode", "rule"));
             StepLog.step(this, "5 配置生成完成，写文件");
             File f = new File(getFilesDir(), "linkgo-config.json");
             try (FileOutputStream out = new FileOutputStream(f)) {
@@ -745,7 +1226,7 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 安卓配置修复注入（0.1.27；自有核心 core.go
+     * 安卓配置修复注入（0.1.28；自有核心 core.go
      * 已同步改源，AAR 重打后与生成结果一致）：
      * 1) 去掉 route.default_network_strategy=fallback：默认接口已
      *    正确报 wlan0 时它只剩副作用——每次拨号超 300ms 就向所有
@@ -764,7 +1245,7 @@ public class MainActivity extends Activity {
      *    失败；TCP 去掉 TLS 单点，保留 detour proxy。
      * 注入失败则原样用生成配置，不挡连接，但记步骤日志。
      */
-    private String applyAndroidConfigFixes(String config, boolean manual) {
+    private String applyAndroidConfigFixes(String config, boolean manual, String mode) {
         try {
             JSONObject root = new JSONObject(config);
             JSONObject route = root.optJSONObject("route");
@@ -831,11 +1312,80 @@ public class MainActivity extends Activity {
                 experimental.remove("cache_file");
                 if (experimental.length() == 0) root.remove("experimental");
             }
+            // 7) 规则模式真分流（0.1.28）：APK assets 里的
+            // geosite-cn/geoip-cn .srs 释放到 filesDir，注入本地
+            // 规则集；国内域名 DNS 走 dns-direct、国内域名/IP
+            // 路由直连，其余 DNS 经代理、流量走代理。释放失败
+            // 抛错让连接如实失败，不静默降级冒充真分流。
+            if ("rule".equals(mode)) {
+                String geositePath = extractRuleSet("geosite-cn.srs");
+                String geoipPath = extractRuleSet("geoip-cn.srs");
+                JSONObject routeObj = root.getJSONObject("route");
+                JSONArray ruleSets = new JSONArray();
+                ruleSets.put(localRuleSet("geosite-cn", geositePath));
+                ruleSets.put(localRuleSet("geoip-cn", geoipPath));
+                routeObj.put("rule_set", ruleSets);
+                JSONArray routeRules = routeObj.optJSONArray("rules");
+                if (routeRules == null) routeRules = new JSONArray();
+                JSONObject cnRule = new JSONObject();
+                JSONArray cnSets = new JSONArray();
+                cnSets.put("geosite-cn");
+                cnSets.put("geoip-cn");
+                cnRule.put("rule_set", cnSets);
+                cnRule.put("action", "route");
+                cnRule.put("outbound", "direct");
+                routeRules.put(cnRule);
+                routeObj.put("rules", routeRules);
+                JSONObject dnsObj = root.getJSONObject("dns");
+                JSONArray dnsRules = new JSONArray();
+                JSONObject cnDns = new JSONObject();
+                JSONArray cnDnsSets = new JSONArray();
+                cnDnsSets.put("geosite-cn");
+                cnDns.put("rule_set", cnDnsSets);
+                cnDns.put("action", "route");
+                cnDns.put("server", "dns-direct");
+                dnsRules.put(cnDns);
+                dnsObj.put("rules", dnsRules);
+                dnsObj.put("final", "dns-remote");
+                StepLog.step(this, "规则真分流已注入（本地 geosite-cn/geoip-cn）");
+            }
             return root.toString();
         } catch (Throwable t) {
+            if ("rule".equals(mode)) {
+                // 规则模式注入失败 = 真分流没生效，如实失败，
+                // 不拿降级配置冒充已分流。
+                throw new IllegalStateException(
+                        "规则分流准备失败：" + t.getMessage());
+            }
             StepLog.step(this, "安卓配置修复注入失败，用原配置：" + t.getMessage());
             return config;
         }
+    }
+
+    private JSONObject localRuleSet(String tag, String path) throws Exception {
+        JSONObject rs = new JSONObject();
+        rs.put("type", "local");
+        rs.put("tag", tag);
+        rs.put("format", "binary");
+        rs.put("path", path);
+        return rs;
+    }
+
+    /** 把 APK assets/rulesets 里的 .srs 释放到 filesDir/rulesets。 */
+    private String extractRuleSet(String name) throws Exception {
+        File dir = new File(getFilesDir(), "rulesets");
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IllegalStateException("规则集目录建不出来");
+        }
+        File dst = new File(dir, name);
+        try (InputStream in = getAssets().open("rulesets/" + name);
+             OutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        if (dst.length() == 0) throw new IllegalStateException("规则集文件是空的");
+        return dst.getAbsolutePath();
     }
 
     private void stopVpn() {

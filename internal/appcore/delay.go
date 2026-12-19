@@ -28,6 +28,12 @@ const (
 // TestDelays 并发测全部可用节点的 TCP 连接延迟，结果存进 Core，
 // Status 随节点列表返回。失败/超时如实记录，不编数字。
 func (c *Core) TestDelays(ctx context.Context) error {
+	return c.TestDelaysForSource(ctx, "")
+}
+
+// TestDelaysForSource 只测某一条订阅/手动导入的节点（长按菜单「测试」）；
+// sourceID 为空测全部。结果合并进已有延迟，不清掉其他订阅的。
+func (c *Core) TestDelaysForSource(ctx context.Context, sourceID string) error {
 	type target struct {
 		tag, server string
 		port        int
@@ -35,13 +41,20 @@ func (c *Core) TestDelays(ctx context.Context) error {
 	c.mu.Lock()
 	var targets []target
 	if c.profile != nil && c.genResult != nil {
-		// 与 Status 相同的对齐方式：按输入顺序消费 Generated 队列。
+		// 与 Status 相同的对齐方式：按来源顺序消费 Generated 队列。
 		gi := 0
 		generated := c.genResult.Generated
-		for _, node := range c.profile.Nodes {
-			if gi < len(generated) && generated[gi].Name == node.Name {
-				targets = append(targets, target{generated[gi].Tag, node.Server, node.Port})
-				gi++
+		for _, src := range c.sources {
+			if src.Profile == nil {
+				continue
+			}
+			for _, node := range src.Profile.Nodes {
+				if gi < len(generated) && generated[gi].Name == node.Name {
+					if sourceID == "" || sourceID == src.ID {
+						targets = append(targets, target{generated[gi].Tag, node.Server, node.Port})
+					}
+					gi++
+				}
 			}
 		}
 	}
@@ -79,7 +92,13 @@ func (c *Core) TestDelays(ctx context.Context) error {
 	wg.Wait()
 
 	c.mu.Lock()
-	c.delays = results
+	if sourceID == "" || c.delays == nil {
+		c.delays = results
+	} else {
+		for tag, r := range results {
+			c.delays[tag] = r
+		}
+	}
 	c.mu.Unlock()
 	ok := 0
 	for _, r := range results {

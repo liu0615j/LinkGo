@@ -30,6 +30,7 @@ func openBrowser(url string) error {
 		return fmt.Errorf("当前平台 %s 不支持自动打开浏览器", runtime.GOOS)
 	}
 	cmd := exec.Command(name, args...)
+	hideCmdWindow(cmd) // Windows 下防 rundll32 闪黑框，其余平台 no-op
 	if err := cmd.Start(); err != nil {
 		return err
 	}

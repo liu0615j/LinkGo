@@ -78,6 +78,31 @@
   }
   .btn.primary { background: #dbeafe; color: #1d4ed8; font-weight: 700; border-color: #93c5fd; }
   .btn.block { display: block; width: 100%; }
+  .btn.danger { color: #dc2626; border-color: #fca5a5; background: #fff; }
+  .source-group { border: 1px solid #e5e5e5; border-radius: 12px; background: #fff; }
+  .source-group + .source-group { margin-top: 10px; }
+  .source-row { display: flex; align-items: center; gap: 10px; width: 100%;
+                text-align: left; padding: 13px 14px; user-select: none;
+                -webkit-user-select: none; touch-action: manipulation; }
+  .source-row .chev { flex: none; color: #3b82f6; font-weight: 800; width: 16px; }
+  .source-refresh { flex: none; width: 38px; height: 38px; border-radius: 50%;
+                    border: 1px solid #dbeafe; color: #1d4ed8; font-size: 19px;
+                    display: grid; place-items: center; background: #eff6ff; }
+  .source-row .info { flex: 1; min-width: 0; }
+  .source-row .name { display: block; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+  .source-row .addr { display: block; font-size: 12px; color: #888; overflow-wrap: anywhere; }
+  .source-nodes { padding: 0 10px 10px; }
+  .ctx-menu { position: fixed; z-index: 60; min-width: 210px; background: #fff;
+              border: 1px solid #ddd; border-radius: 14px; padding: 6px;
+              box-shadow: 0 10px 32px rgba(0,0,0,.18); display: none; }
+  .ctx-menu.show { display: block; }
+  .ctx-menu .ctx-title { font-size: 13px; color: #888; padding: 8px 12px 6px;
+                         overflow-wrap: anywhere; }
+  .ctx-menu button { display: block; width: 100%; text-align: left; padding: 11px 12px;
+                     font-size: 15px; border-radius: 9px; }
+  .ctx-menu button:hover { background: #eff6ff; }
+  .ctx-menu button.danger { color: #dc2626; }
+  .ctx-sep { border-top: 1px solid #eee; margin: 5px 4px; }
   .btn.small { padding: 7px 13px; font-size: 13px; border-radius: 9px; border-color: #ccc; }
   .btn-row { display: flex; gap: 10px; flex-wrap: wrap; }
   .btn-row .btn { flex: 1; min-width: 130px; }
@@ -112,7 +137,10 @@
   .node .name { font-weight: 700; font-size: 15px; overflow-wrap: anywhere; }
   .node .addr { font-size: 12px; color: #888; overflow-wrap: anywhere; }
   .proto { font-size: 11px; border: 1px solid #bbb; border-radius: 6px; padding: 1px 6px; color: #444; white-space: nowrap; }
-  .latency { font-size: 13px; color: #777; white-space: nowrap; min-width: 52px; text-align: right; }
+  .delay { font-size: 13px; color: #888; white-space: nowrap; min-width: 52px; text-align: right; font-weight: 700; }
+  .delay.fast { color: #16a34a; }
+  .delay.mid { color: #d97706; }
+  .delay.slow { color: #dc2626; }
   .check { width: 22px; height: 22px; flex: none; border-radius: 50%; border: 1.5px solid #ccc;
            display: grid; place-items: center; font-size: 13px; color: #fff; }
   .node.selected .check { background: #3b82f6; border-color: #3b82f6; }
@@ -191,11 +219,11 @@
     <div class="logo" aria-hidden="true">链</div>
     <div>
       <h1>链行 LinkGo</h1>
-      <div class="sub">工作名 · 试用版 0.1.16</div>
+      <div class="sub">试用版 0.1.21</div>
     </div>
     <span class="badge">试用版 · 不内置节点</span>
   </header>
-  <div class="banner" id="offlineBanner">连不上本地程序：黑色窗口可能关了。重新双击链行 LinkGo 程序，黑色窗口开着再导入（只打开页面文件不能导入和连接）。</div>
+  <div class="banner" id="offlineBanner">连不上本地程序：程序可能没在运行。重新双击链行 LinkGo 程序打开面板再导入（只打开页面文件不能导入和连接）。</div>
   <div class="banner" id="exitedBanner">程序已退出：系统代理已恢复、引擎已停止。可以关掉这个网页了；想再用，重新双击 LinkGo.exe。</div>
 
   <main id="scroller">
@@ -256,7 +284,7 @@
               <input type="url" id="subUrl" placeholder="粘贴你的订阅链接（https://…）" autocomplete="off">
               <button class="btn primary" id="importSubBtn">导入</button>
             </div>
-            <p class="hint" style="margin-top:10px;">只访问你填的这个链接。支持 Clash YAML 订阅与 base64 通用订阅。</p>
+            <p class="hint" style="margin-top:10px;">只访问你填的这个链接。支持 Clash YAML 订阅与 base64 通用订阅。导入新的不会删旧的；同一链接重复导入会更新那一条。</p>
           </div>
 
           <div class="card" style="margin-top:14px;">
@@ -269,32 +297,24 @@
             </div>
           </div>
 
-          <div class="card" style="margin-top:14px;">
-            <h3>我的配置</h3>
-            <div id="profileBox">
-              <div class="empty">
-                <div class="big">还没有订阅</div>
-                <div>在上面粘贴你的订阅链接导入</div>
-              </div>
-            </div>
-            <button class="btn block" id="clearBtn" style="margin-top:12px;display:none;">清除已导入的配置</button>
-          </div>
         </div>
 
         <div class="card">
-          <h3>节点列表</h3>
+          <h3>我的订阅 / 节点</h3>
           <div id="skipBox"></div>
           <div class="btn-row" style="margin:12px 0 16px;">
             <button class="btn" id="delayBtn">测延迟</button>
             <button class="btn" id="autoSelectBtn">自动选最快</button>
           </div>
+          <div id="profileBox"></div>
           <div id="nodeBox">
             <div class="empty">
               <div class="big">还没有节点，导入你自己的订阅或节点</div>
               <div>本软件不内置任何节点。</div>
             </div>
           </div>
-          <p class="hint" style="margin-top:10px;">点一个节点即可选中。点「测延迟」测全部可用节点，测完按快慢排（数字越小越快）。延迟是直连节点服务器的连接时间，仅供参考；UDP 类节点（如 hysteria2）可能测出超时但仍能用。显示「不支持」的节点是当前引擎跑不了的（如 XHTTP），已跳过并计数。</p>
+          <button class="btn block" id="clearBtn" style="margin-top:12px;display:none;">清除全部订阅和节点</button>
+          <p class="hint" style="margin-top:10px;">点击订阅可以折叠和展开子节点；右边 ↻ 更新订阅；长按（电脑上右键）订阅行弹出菜单，可测试、更新、删除。点一个节点即可选中。点「测延迟」测全部可用节点，测完按快慢排（数字越小越快）。延迟是直连节点服务器的连接时间，仅供参考；UDP 类节点（如 hysteria2）可能测出超时但仍能用。显示「不支持」的节点是当前引擎跑不了的（如 XHTTP），已跳过并计数。</p>
         </div>
       </div>
       <p class="footnote">链行 LinkGo 为工作名，可改</p>
@@ -386,7 +406,7 @@
         <div class="card span2">
           <h3>关于</h3>
           <div class="kv"><span class="k">软件名</span><span class="v">链行 LinkGo（工作名，可改）</span></div>
-          <div class="kv"><span class="k">版本</span><span class="v" id="aboutVersion">0.1.16 试用版</span></div>
+          <div class="kv"><span class="k">版本</span><span class="v" id="aboutVersion">0.1.21 试用版</span></div>
           <div class="kv"><span class="k">验证状态</span><span class="v">未经 Windows 真机验证，试用中发现问题请反馈现象</span></div>
           <div class="kv"><span class="k">节点说明</span><span class="v">本软件不内置任何节点，节点由用户自己导入</span></div>
           <div class="kv"><span class="k">引擎</span><span class="v" id="aboutEngine">—</span></div>
@@ -396,11 +416,11 @@
 
         <div class="card span2">
           <h3>退出程序</h3>
-          <p class="hint">退出会先断开连接、恢复系统代理、停止引擎，再关闭程序。只关浏览器标签不会退出程序；控制台窗口开着，程序就在运行。</p>
+          <p class="hint">退出会先断开连接、恢复系统代理、停止引擎，再关闭程序。只关浏览器标签不会退出程序，程序在后台运行；重复双击程序只会打开这个面板。</p>
           <button class="btn block" id="quitBtn" style="margin-top:14px;">退出程序</button>
         </div>
       </div>
-      <p class="footnote">链行 LinkGo 为工作名，可改 · 试用版 0.1.16</p>
+      <p class="footnote">链行 LinkGo · 试用版 0.1.21</p>
     </section>
   </main>
 
@@ -425,6 +445,7 @@
 </div>
 
 <div id="toast" role="status"></div>
+<div class="ctx-menu" id="ctxMenu" role="menu"></div>
 
 <script>
 (function () {
@@ -502,7 +523,7 @@
       if (e && e.name === 'AbortError') {
         msg = '等太久没回应，已取消这次操作，请再点一次';
       } else if (msg === 'Failed to fetch' || msg === 'offline') {
-        msg = '连不上本地程序：黑色窗口可能关了，重新双击链行程序再试';
+        msg = '连不上本地程序：程序可能没在运行，重新双击链行程序再试';
       }
       toast(msg);
       refreshStatus();
@@ -514,6 +535,85 @@
     global: '全局：所有流量都走节点',
     direct: '直连：所有流量都不走节点，等于没开代理'
   };
+
+
+  /* 订阅展开状态：默认收起，记住上次展开的（本机浏览器存储）。 */
+  var expandedSources = {};
+  try {
+    expandedSources = JSON.parse(localStorage.getItem('linkgo-expanded') || '{}') || {};
+  } catch (e) { expandedSources = {}; }
+  function saveExpanded() {
+    try { localStorage.setItem('linkgo-expanded', JSON.stringify(expandedSources)); }
+    catch (e) { /* 存不了不影响使用 */ }
+  }
+  function closeCtxMenu() {
+    document.getElementById('ctxMenu').classList.remove('show');
+  }
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest || !e.target.closest('#ctxMenu')) closeCtxMenu();
+  });
+  function openSourceMenu(el, x, y) {
+    var menu = document.getElementById('ctxMenu');
+    var id = el.dataset.sourceRow, title = el.dataset.sourceTitle;
+    var isSub = el.dataset.sourceKind === 'subscription';
+    menu.innerHTML = '<div class="ctx-title">' + esc(title) + '</div>' +
+      '<button data-menu="test">测试延迟</button>' +
+      (isSub ? '<button data-menu="update">更新订阅</button>' : '') +
+      '<div class="ctx-sep"></div>' +
+      '<button data-menu="delete" class="danger">删除</button>';
+    menu.classList.add('show');
+    var mw = menu.offsetWidth, mh = menu.offsetHeight;
+    menu.style.left = Math.max(8, Math.min(x, window.innerWidth - mw - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(y, window.innerHeight - mh - 8)) + 'px';
+    menu.querySelectorAll('[data-menu]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        closeCtxMenu();
+        if (b.dataset.menu === 'test') {
+          expandedSources[id] = true; saveExpanded();
+          if (panelStatus) render(panelStatus);
+          toast('正在测这一条的延迟…');
+          act('/api/delay', { sourceId: id }, '延迟测完');
+        } else if (b.dataset.menu === 'update') {
+          toast('正在更新订阅…');
+          act('/api/update-source', { id: id }, '订阅已更新');
+        } else if (b.dataset.menu === 'delete') {
+          var msg = '确定删除「' + title + '」吗？它的 ' +
+            el.dataset.sourceCount + ' 个节点会一起删掉，其他订阅不受影响。' +
+            (panelStatus && panelStatus.state === 'connected'
+              ? '现在连接中，删除后会重新连接；删完没有节点就会断开。' : '');
+          if (!window.confirm(msg)) return;
+          delete expandedSources[id]; saveExpanded();
+          act('/api/delete-source', { id: id }, '已删除');
+        }
+      });
+    });
+  }
+  function bindSourceRow(el) {
+    var pressTimer = null, longPressed = false;
+    el.addEventListener('contextmenu', function (e) {
+      e.preventDefault();
+      openSourceMenu(el, e.clientX, e.clientY);
+    });
+    el.addEventListener('pointerdown', function (e) {
+      longPressed = false;
+      clearTimeout(pressTimer);
+      pressTimer = setTimeout(function () {
+        longPressed = true;
+        openSourceMenu(el, e.clientX, e.clientY);
+      }, 550);
+    });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) {
+      el.addEventListener(ev, function () { clearTimeout(pressTimer); });
+    });
+    el.addEventListener('click', function () {
+      if (longPressed) { longPressed = false; return; }
+      var id = el.dataset.sourceRow;
+      if (expandedSources[id]) delete expandedSources[id];
+      else expandedSources[id] = true;
+      saveExpanded();
+      if (panelStatus) render(panelStatus);
+    });
+  }
 
   function render(st) {
     panelStatus = st;
@@ -549,64 +649,114 @@
     document.getElementById('dataState').textContent = st.stateText;
     document.getElementById('dataNode').textContent = st.currentNode || '—';
 
-    /* 配置摘要 */
+    /* 订阅分组：默认收起，点订阅行展开/收起它的节点；
+       长按/右键订阅行弹菜单（测试/更新/删除）。展开状态记住。 */
     var profileBox = document.getElementById('profileBox');
     var clearBtn = document.getElementById('clearBtn');
-    if (st.profile) {
-      profileBox.innerHTML =
-        '<div class="kv"><span class="k">名称</span><span class="v">' + esc(st.profile.name) + '</span></div>' +
-        '<div class="kv"><span class="k">来源</span><span class="v">' + esc(st.profile.source) + ' / ' + esc(st.profile.detectedFormat) + '</span></div>' +
-        '<div class="kv"><span class="k">节点数</span><span class="v">' + st.profile.nodeCount + ' 个（可用 ' + usable + '，跳过 ' + st.skippedCount + '）</span></div>' +
-        (st.warnings && st.warnings.length
-          ? '<div class="warn">' + st.warnings.map(esc).join('<br>') + '</div>' : '');
-      clearBtn.style.display = 'block';
-    } else {
-      profileBox.innerHTML = '<div class="empty"><div class="big">还没有订阅</div><div>在上面粘贴你的订阅链接导入</div></div>';
-      clearBtn.style.display = 'none';
-    }
-
+    var nodeBox = document.getElementById('nodeBox');
+    nodeBox.innerHTML = '';
     var autoBtn = document.getElementById('autoSelectBtn');
     var autoOn = st.selectedTag === 'auto';
     autoBtn.classList.toggle('auto-on', autoOn);
     autoBtn.textContent = autoOn ? '✓ 自动选最快（当前）' : '自动选最快';
     autoBtn.setAttribute('aria-pressed', String(autoOn));
 
-    /* 节点列表（真实数据；空状态保持引导文案） */
-    var nodeBox = document.getElementById('nodeBox');
-    if (!st.nodes.length) {
-      nodeBox.innerHTML = '<div class="empty"><div class="big">还没有节点，导入你自己的订阅或节点</div><div>本软件不内置任何节点。</div></div>';
-    } else {
-      function delayRank(n) {
-        if (!n.usable) return 4;
-        if (n.delayState === 'ok') return 0;
-        if (!n.delayState) return 1;
-        return 2; // timeout / failed
+    function delayRank(n) {
+      if (!n.usable) return 4;
+      if (n.delayState === 'ok') return 0;
+      if (!n.delayState) return 1;
+      return 2;
+    }
+    function nodeHTML(n) {
+      var selected = n.usable && st.selectedTag && st.selectedTag !== 'auto' &&
+        st.selectedTag === n.tag;
+      return '<button class="node' + (selected ? ' selected' : '') + '"' +
+        (n.usable ? ' data-tag="' + esc(n.tag) + '"' : ' disabled') + '>' +
+        '<span class="check">✓</span>' +
+        '<span class="info"><span class="name">' + esc(n.name) + '</span><br>' +
+        '<span class="addr">' + esc(n.server) + ':' + n.port +
+        (n.usable ? '' : ' · 不支持：' + esc(n.skipReason || '')) + '</span></span>' +
+        '<span class="proto">' + esc(n.protocol) + '</span>' +
+        (n.usable ? '<span class="delay' + (n.delayState === 'ok' ? (n.delayMs < 300 ? ' fast' : (n.delayMs < 800 ? ' mid' : ' slow')) : '') + '">' +
+          (n.delayState === 'ok' ? n.delayMs + 'ms' : (n.delayState === 'timeout' ? '超时' : (n.delayState === 'failed' ? '失败' : '未测'))) + '</span>' : '') +
+        '</button>';
+    }
+    function fmtBytes(n) {
+      if (!n) return '0B';
+      var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0;
+      while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+      return (i === 0 ? n : n.toFixed(n >= 100 ? 0 : 1)) + u[i];
+    }
+    function sourceMeta(src) {
+      var parts = [src.nodeCount + ' 个节点'];
+      if (src.total) {
+        parts.push('已用 ' + fmtBytes((src.upload || 0) + (src.download || 0)) +
+          ' / ' + fmtBytes(src.total));
       }
-      var sortedNodes = st.nodes.slice().sort(function (a, b) {
-        var ra = delayRank(a), rb = delayRank(b);
-        if (ra !== rb) return ra - rb;
-        if (ra === 0) return a.delayMs - b.delayMs;
-        return 0;
+      if (src.expire) {
+        var d = new Date(src.expire * 1000);
+        parts.push('到期 ' + d.getFullYear() + '-' +
+          String(d.getMonth() + 1).padStart(2, '0') + '-' +
+          String(d.getDate()).padStart(2, '0'));
+      }
+      return parts.join(' · ');
+    }
+
+    if (st.profile && st.sources && st.sources.length) {
+      var subNo = 0, manualNo = 0;
+      profileBox.innerHTML = st.sources.map(function (src) {
+        var title = src.kind === 'subscription'
+          ? '订阅 ' + (++subNo) + ' · ' + src.label
+          : '手动导入 ' + (++manualNo) + (src.label && src.label !== '手动导入' ? ' · ' + src.label : '');
+        var open = !!expandedSources[src.id];
+        var nodes = st.nodes.filter(function (n) { return n.sourceId === src.id; })
+          .slice().sort(function (a, b) {
+            var ra = delayRank(a), rb = delayRank(b);
+            if (ra !== rb) return ra - rb;
+            if (ra === 0) return a.delayMs - b.delayMs;
+            return 0;
+          });
+        return '<div class="source-group">' +
+          '<button class="source-row" data-source-row="' + esc(src.id) + '"' +
+          ' data-source-title="' + esc(title) + '" data-source-kind="' + esc(src.kind) + '"' +
+          ' data-source-count="' + src.nodeCount + '" aria-expanded="' + open + '">' +
+          '<span class="chev">' + (open ? '▾' : '▸') + '</span>' +
+          '<span class="info"><span class="name">' + esc(title) + '</span>' +
+          '<span class="addr">' + esc(sourceMeta(src)) + '</span></span>' +
+          (src.kind === 'subscription'
+            ? '<span class="source-refresh" data-refresh-source="' + esc(src.id) +
+              '" title="更新订阅" aria-label="更新订阅">↻</span>' : '') +
+          '</button>' +
+          (open ? '<div class="source-nodes">' +
+            (nodes.length ? nodes.map(nodeHTML).join('')
+              : '<div class="empty"><div class="big">这一条没有节点</div></div>') +
+            '</div>' : '') +
+          '</div>';
+      }).join('') +
+        '<div class="kv"><span class="k">全部节点</span><span class="v">' + st.profile.nodeCount +
+        ' 个（可用 ' + usable + '，跳过 ' + st.skippedCount + '）</span></div>' +
+        (st.warnings && st.warnings.length
+          ? '<div class="warn">' + st.warnings.map(esc).join('<br>') + '</div>' : '');
+      profileBox.querySelectorAll('[data-source-row]').forEach(function (el) {
+        bindSourceRow(el);
       });
-      nodeBox.innerHTML = sortedNodes.map(function (n) {
-        var selected = n.usable && st.selectedTag && st.selectedTag !== 'auto' &&
-          st.selectedTag === n.tag;
-        return '<button class="node' + (selected ? ' selected' : '') + '"' +
-          (n.usable ? ' data-tag="' + esc(n.tag) + '"' : ' disabled') + '>' +
-          '<span class="check">✓</span>' +
-          '<span class="info"><span class="name">' + esc(n.name) + '</span><br>' +
-          '<span class="addr">' + esc(n.server) + ':' + n.port +
-          (n.usable ? '' : ' · 不支持：' + esc(n.skipReason || '')) + '</span></span>' +
-          '<span class="proto">' + esc(n.protocol) + '</span>' +
-          (n.usable ? '<span class="delay' + (n.delayState === 'ok' ? (n.delayMs < 300 ? ' fast' : (n.delayMs < 800 ? ' mid' : ' slow')) : '') + '">' +
-            (n.delayState === 'ok' ? n.delayMs + 'ms' : (n.delayState === 'timeout' ? '超时' : (n.delayState === 'failed' ? '失败' : '未测'))) + '</span>' : '') +
-          '</button>';
-      }).join('');
-      nodeBox.querySelectorAll('.node[data-tag]').forEach(function (el) {
+      profileBox.querySelectorAll('[data-refresh-source]').forEach(function (el) {
+        el.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
+        el.addEventListener('click', function (e) {
+          e.stopPropagation();
+          toast('正在更新订阅…');
+          act('/api/update-source', { id: el.dataset.refreshSource }, '订阅已更新');
+        });
+      });
+      profileBox.querySelectorAll('.node[data-tag]').forEach(function (el) {
         el.addEventListener('click', function () {
           act('/api/select', { tag: el.dataset.tag }, '已选中节点');
         });
       });
+      clearBtn.style.display = 'block';
+    } else {
+      profileBox.innerHTML = '<div class="empty"><div class="big">还没有节点，导入你自己的订阅或节点</div><div>本软件不内置任何节点。</div></div>';
+      clearBtn.style.display = 'none';
     }
     var skipBox = document.getElementById('skipBox');
     if (st.skippedCount > 0) {
@@ -633,7 +783,7 @@
 
     document.getElementById('aboutEngine').textContent = st.engine.available
       ? st.engine.fileName + '（锁定版本 ' + st.engine.pinnedVersion + '）'
-      : '未找到 sing-box 引擎（锁定版本 ' + st.engine.pinnedVersion + '），连接会失败，请把黑色窗口拍照反馈';
+      : '未找到 sing-box 引擎（锁定版本 ' + st.engine.pinnedVersion + '），连接会失败，请把这个页面拍照反馈';
     document.getElementById('aboutPlatform').textContent = st.platform;
     if (st.version) {
       document.getElementById('aboutVersion').textContent =
@@ -747,7 +897,7 @@
           if (e && e.name === 'AbortError') {
             msg = '等太久没回应，请看开关状态或再点一次';
           } else if (msg === 'Failed to fetch' || msg === 'offline') {
-            msg = '连不上本地程序：黑色窗口可能关了，重新双击链行程序再试';
+            msg = '连不上本地程序：程序可能没在运行，重新双击链行程序再试';
           }
           toast(msg);
           refreshStatus();
@@ -787,7 +937,8 @@
     act('/api/import', { text: v }, '导入完成');
   });
   document.getElementById('clearBtn').addEventListener('click', function () {
-    act('/api/clear', {}, '已清除导入的配置');
+    if (!window.confirm('确定清除全部订阅和节点吗？会断开连接，删掉后要重新导入。')) return;
+    act('/api/clear', {}, '已清除全部订阅和节点');
   });
   document.getElementById('delayBtn').addEventListener('click', function () {
     var btn = document.getElementById('delayBtn');
@@ -840,7 +991,7 @@
         toast('程序已退出，可以关掉这个网页了');
         return;
       }
-      toast((e && e.message) || '退出失败，请在控制台窗口按 Ctrl+C 退出');
+      toast((e && e.message) || '退出失败，请再点一次退出程序');
     });
   });
 

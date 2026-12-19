@@ -81,6 +81,46 @@ func Summarize(content string) (_ string, err error) {
 	if err != nil {
 		return "", err
 	}
+	return summarizeProfile(profile)
+}
+
+// SummarizeMulti 多条来源（订阅/手动导入各一条）合并摘要：
+// contentsJSON 是 JSON 字符串数组，每条是一份导入原文。删除订阅
+// 后界面传剩余条目即可。AAR 重打后界面改调本入口；重打前界面在
+// Java 层合并单条摘要，结果一致。
+func SummarizeMulti(contentsJSON string) (_ string, err error) {
+	defer guard(&err)
+	profile, err := parseMulti(contentsJSON)
+	if err != nil {
+		return "", err
+	}
+	return summarizeProfile(profile)
+}
+
+// parseMulti 解析多条导入原文并合并节点（顺序即条目顺序）。
+func parseMulti(contentsJSON string) (*configimport.Profile, error) {
+	var contents []string
+	if err := json.Unmarshal([]byte(contentsJSON), &contents); err != nil {
+		return nil, fmt.Errorf("导入内容格式不对")
+	}
+	var sources []configimport.StoredSource
+	for i, content := range contents {
+		profile, err := configimport.ParseContent("导入的配置", []byte(content))
+		if err != nil {
+			return nil, err
+		}
+		sources = append(sources, configimport.StoredSource{
+			ID: fmt.Sprintf("src-%d", i), Profile: profile,
+		})
+	}
+	merged := configimport.MergeSources(sources)
+	if merged == nil {
+		return nil, fmt.Errorf("还没有导入订阅或节点")
+	}
+	return merged, nil
+}
+
+func summarizeProfile(profile *configimport.Profile) (_ string, err error) {
 	res, genErr := singboxgen.Generate(profile.Nodes, singboxgen.Options{
 		Mode: singboxgen.ModeRule, DisableRuleSets: true,
 	})
@@ -175,24 +215,62 @@ func FetchContent(subscriptionURL string) (_ string, err error) {
 	return string(body), nil
 }
 
-// GenerateAndroidConfig 按导入内容生成安卓 libbox 配置：
-// singboxgen 生成出站/DNS/路由后，把本地 mixed 入站换成 TUN 入站，
-// 局域网共享开启时保留 lan-in（0.0.0.0:18081，只放行私有网段来源）。
-// 规则集远程下载在试用版先关闭（规则模式降级为私有网段直连、其余
-// 走代理），避免首次连接卡在规则集下载；界面与文档明示。
-func GenerateAndroidConfig(content, mode, selectedTag string, share bool, cachePath string) (_ string, err error) {
+// GenerateAndroidConfig 旧签名兼容入口（已发布的合并 AAR 仍是这个
+// 签名）：不传本地规则集路径，规则模式降级。0.1.28 起界面在 Java
+// 层把 APK assets 里的 geosite-cn/geoip-cn .srs 释放到 filesDir 并
+// 注入本地规则集真分流；AAR 重打后改调下面的新入口，结果一致。
+func GenerateAndroidConfig(content, mode, selectedTag string, share bool, cachePath string) (string, error) {
+	return generateAndroidConfig(content, mode, selectedTag, share, "", "")
+}
+
+// GenerateAndroidConfigWithRuleSets 生成安卓 libbox 配置，规则模式
+// 用本地 geosite-cn/geoip-cn .srs 真分流：国内域名 DNS 走
+// dns-direct（UDP 223.5.5.5 直连）、国内域名/IP 路由直连，其余
+// DNS 经代理 TCP 8.8.8.8、流量走代理；私有网段直连。两个路径
+// 必须同时给（APK assets 释放后的绝对路径），只给一个报错，
+// 不静默降级冒充真分流。全局/直连模式不引用规则集。
+func GenerateAndroidConfigWithRuleSets(content, mode, selectedTag string, share bool, geositeCNPath, geoipCNPath string) (string, error) {
+	if (geositeCNPath == "") != (geoipCNPath == "") {
+		return "", fmt.Errorf("本地规则集路径不完整，无法启用规则真分流")
+	}
+	return generateAndroidConfig(content, mode, selectedTag, share, geositeCNPath, geoipCNPath)
+}
+
+// GenerateAndroidConfigMulti 多条来源合并生成安卓配置（删除订阅
+// 后传剩余条目）。contentsJSON 同 SummarizeMulti。AAR 重打后界面
+// 改调本入口；重打前界面在 Java 层合并单条生成结果。
+func GenerateAndroidConfigMulti(contentsJSON, mode, selectedTag string, share bool, geositeCNPath, geoipCNPath string) (_ string, err error) {
+	defer guard(&err)
+	if (geositeCNPath == "") != (geoipCNPath == "") {
+		return "", fmt.Errorf("本地规则集路径不完整，无法启用规则真分流")
+	}
+	profile, err := parseMulti(contentsJSON)
+	if err != nil {
+		return "", err
+	}
+	return generateAndroidConfigProfile(profile, mode, selectedTag, share, geositeCNPath, geoipCNPath)
+}
+
+func generateAndroidConfig(content, mode, selectedTag string, share bool, geositeCNPath, geoipCNPath string) (_ string, err error) {
 	defer guard(&err)
 	profile, err := configimport.ParseContent("导入的配置", []byte(content))
 	if err != nil {
 		return "", err
 	}
-	// 安卓不传 cachePath（0.1.26）：cache_file 在安卓无用，且
-	// selector 启动先读 cache selected 忽略配置 default。
-	_ = cachePath
+	return generateAndroidConfigProfile(profile, mode, selectedTag, share, geositeCNPath, geoipCNPath)
+}
+
+func generateAndroidConfigProfile(profile *configimport.Profile, mode, selectedTag string, share bool, geositeCNPath, geoipCNPath string) (_ string, err error) {
+	defer guard(&err)
+	// 安卓不启用 cache_file（0.1.26）：在安卓无用，且 selector
+	// 启动先读 cache selected 忽略配置 default。
 	opts := singboxgen.Options{
 		Mode:            singboxgen.Mode(mode),
 		LANShare:        share,
-		DisableRuleSets: true,
+		DisableRuleSets: geositeCNPath == "" || geoipCNPath == "",
+		GeositeCNPath:   geositeCNPath,
+		GeoIPCNPath:     geoipCNPath,
+		DirectDNS:       "udp://223.5.5.5",
 		// ipv4_only：prefer_ipv4 挡不住 AAAA 应答，双栈 TUN 下
 		// 应用拿到 AAAA 经不支持 IPv6 出口的节点黑洞。
 		DNSStrategy: "ipv4_only",

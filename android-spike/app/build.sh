@@ -15,6 +15,18 @@ BUILD_TOOLS="${BUILD_TOOLS%/}"
 ANDROID_JAR="$SDK_ROOT/platforms/android-34/android.jar"
 AAR="${AAR:-$SPIKE/libs/libbox-merged.aar}"
 [ -f "$AAR" ] || { echo "找不到 AAR：$AAR"; exit 1; }
+# ZXing core（扫码导入，Apache-2.0）：jar 不进仓库，缺失时按
+# 固定版本下载并校验 SHA256，不符立即停。
+ZXING_JAR="libs/zxing-core-3.5.3.jar"
+ZXING_SHA256="8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82"
+mkdir -p libs
+if [ ! -f "$ZXING_JAR" ]; then
+  curl -fL --retry 3 -o "$ZXING_JAR.part" \
+    https://repo1.maven.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar
+  mv "$ZXING_JAR.part" "$ZXING_JAR"
+fi
+[ "$(sha256sum "$ZXING_JAR" | awk '{print $1}')" = "$ZXING_SHA256" ] || {
+  echo "错误：ZXing jar SHA256 不符，停止打包。"; exit 1; }
 echo "== 使用 AAR：$AAR ($(stat -c%s "$AAR") 字节) =="
 
 # 保留 debug 钥匙（覆盖安装同一签名），只清构建中间产物
@@ -31,18 +43,18 @@ echo "-- [1] aapt2 资源"
 mkdir -p res/values
 "$BUILD_TOOLS/aapt2" compile --dir res -o build/res.zip
 "$BUILD_TOOLS/aapt2" link -o build/base.apk -I "$ANDROID_JAR" \
-  --manifest AndroidManifest.xml --java build/gen \
+  --manifest AndroidManifest.xml --java build/gen -A assets \
   --min-sdk-version 24 --target-sdk-version 28 build/res.zip
 
 echo "-- [2] javac"
 find src build/gen -name '*.java' > build/sources.txt
 javac -source 8 -target 8 -encoding UTF-8 \
-  -cp "$ANDROID_JAR:build/aar/classes.jar" -d build/classes @build/sources.txt
+  -cp "$ANDROID_JAR:build/aar/classes.jar:$ZXING_JAR" -d build/classes @build/sources.txt
 
 echo "-- [3] d8"
 find build/classes -name '*.class' > build/classes.txt
 "$BUILD_TOOLS/d8" --lib "$ANDROID_JAR" --min-api 24 \
-  --output build/dex @build/classes.txt build/aar/classes.jar
+  --output build/dex @build/classes.txt build/aar/classes.jar "$ZXING_JAR"
 
 echo "-- [4] 组装 APK"
 cp build/base.apk build/unsigned.apk
@@ -58,9 +70,9 @@ fi
 "$BUILD_TOOLS/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
 "$BUILD_TOOLS/apksigner" sign --ks build/debug.keystore --ks-pass pass:android \
   --key-pass pass:android --ks-key-alias androiddebugkey \
-  --out build/LinkGo-Android-0.1.27-debug.apk build/aligned.apk
-"$BUILD_TOOLS/apksigner" verify --print-certs build/LinkGo-Android-0.1.27-debug.apk | head -3
-"$BUILD_TOOLS/aapt2" dump badging build/LinkGo-Android-0.1.27-debug.apk | head -3
-ls -l build/LinkGo-Android-0.1.27-debug.apk
-sha256sum build/LinkGo-Android-0.1.27-debug.apk
-echo "== 完成：app/build/LinkGo-Android-0.1.27-debug.apk（debug 签名，未真机验证）=="
+  --out build/LinkGo-Android-0.1.31-debug.apk build/aligned.apk
+"$BUILD_TOOLS/apksigner" verify --print-certs build/LinkGo-Android-0.1.31-debug.apk | head -3
+"$BUILD_TOOLS/aapt2" dump badging build/LinkGo-Android-0.1.31-debug.apk | head -3
+ls -l build/LinkGo-Android-0.1.31-debug.apk
+sha256sum build/LinkGo-Android-0.1.31-debug.apk
+echo "== 完成：app/build/LinkGo-Android-0.1.31-debug.apk（debug 签名，未真机验证）=="

@@ -31,3 +31,32 @@ func TestPanelNoWindowNameCollision(t *testing.T) {
 		t.Fatal("panel.html 脚本应包在 IIFE 里，避免顶层变量挂到 window")
 	}
 }
+
+// 延迟数字必须按档位变色：JS 给 span 加 delay fast/mid/slow 类，
+// CSS 必须有对应颜色。2026-12-19 真机 bug：CSS 写的是 .latency、
+// JS 用的是 .delay，类名对不上，延迟数字一直是黑色不变绿。
+func TestPanelDelayColors(t *testing.T) {
+	for _, want := range []string{
+		".delay.fast { color: #16a34a; }",
+		".delay.mid { color: #d97706; }",
+		".delay.slow { color: #dc2626; }",
+		`class="delay`,
+	} {
+		if !bytes.Contains(panelHTML, []byte(want)) {
+			t.Fatalf("panel.html 缺少延迟变色 %q", want)
+		}
+	}
+}
+
+// 订阅分组交互回归：默认收起、点行展开、长按/右键菜单、刷新按钮。
+func TestPanelSourceGroups(t *testing.T) {
+	for _, want := range []string{
+		"data-source-row", "expandedSources", "contextmenu",
+		"openSourceMenu", "/api/update-source", "/api/delete-source",
+		"data-refresh-source", "点击订阅可以折叠和展开子节点",
+	} {
+		if !bytes.Contains(panelHTML, []byte(want)) {
+			t.Fatalf("panel.html 缺少订阅分组交互 %q", want)
+		}
+	}
+}

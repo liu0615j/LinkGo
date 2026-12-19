@@ -41,10 +41,10 @@ const (
 // 规则集内嵌，免解压、首次连接不联网下载规则集；订阅抓取跟随
 // Windows 系统代理）：工作名「链行 LinkGo」，未经 Windows 真机
 // 验证，面板「关于」明示。
-const AppVersion = "0.1.16"
+const AppVersion = "0.1.21"
 
-// AppVersionNote 是面板/控制台明示的版本说明，不假装已真机验证。
-const AppVersionNote = "试用版（工作名，未经 Windows 真机验证）"
+// AppVersionNote 是面板明示的版本说明，不假装已真机验证。
+const AppVersionNote = "试用版（无黑色窗口、双击只开面板，未经 Windows 真机验证）"
 
 // Options 是 Core 的构造选项。零值可用（数据目录须给，或用 DefaultDataDir）。
 type Options struct {
@@ -82,6 +82,10 @@ type Options struct {
 // persistedState 是落盘的状态（state.json，0600）。
 // Profile 里含订阅 URL 与节点凭据，只存本机、绝不进日志。
 type persistedState struct {
+	// Sources 是多条导入来源（每个订阅/手动导入一条，可单独删除）。
+	Sources []configimport.StoredSource `json:"sources,omitempty"`
+	// Profile 旧版单配置字段：读时迁移成一条来源；写时放合并结果
+	// 供旧版降级读取（多来源时不含订阅链接）。
 	Profile       *configimport.Profile `json:"profile,omitempty"`
 	Mode          string                `json:"mode"`
 	Share         bool                  `json:"share"`
@@ -102,7 +106,10 @@ type Core struct {
 	// 靠 userGen 让进行中的重启/自动重连在用户断开后作废。
 	opMu sync.Mutex
 
-	mu            sync.Mutex
+	mu sync.Mutex
+	// sources 多条导入来源；profile 是它们的合并视图（生成配置/
+	// 展示节点用），由 rebuildProfileLocked 维护。
+	sources       []configimport.StoredSource
 	profile       *configimport.Profile
 	mode          singboxgen.Mode
 	share         bool
@@ -175,9 +182,9 @@ func New(opts Options) (*Core, error) {
 		opts.RestartTimeout = 30 * time.Second
 	}
 	c := &Core{
-		opts:  opts,
-		mode:  singboxgen.ModeRule,
-		state: StateDisconnected,
+		opts:       opts,
+		mode:       singboxgen.ModeRule,
+		state:      StateDisconnected,
 		logs:       newLogBuffer(200),
 		engineLogs: newLogBuffer(200),
 	}
@@ -248,7 +255,12 @@ func (c *Core) loadPersisted() {
 		c.logs.add("上次保存的配置读不出来，已忽略（不影响重新导入）")
 		return
 	}
-	c.profile = ps.Profile
+	c.sources = ps.Sources
+	if len(c.sources) == 0 && ps.Profile != nil {
+		// 旧版单配置迁移成一条来源，节点保留、可单独删除。
+		c.sources = []configimport.StoredSource{{ID: "src-legacy", Profile: ps.Profile}}
+	}
+	c.rebuildProfileLocked()
 	if m := singboxgen.Mode(ps.Mode); m == singboxgen.ModeRule || m == singboxgen.ModeGlobal || m == singboxgen.ModeDirect {
 		c.mode = m
 	}
@@ -262,6 +274,7 @@ func (c *Core) loadPersisted() {
 // persistLocked 落盘当前 profile/设置。调用方须持锁。
 func (c *Core) persistLocked() {
 	ps := persistedState{
+		Sources:       c.sources,
 		Profile:       c.profile,
 		Mode:          string(c.mode),
 		Share:         c.share,
@@ -353,18 +366,30 @@ func (c *Core) ImportURL(ctx context.Context, subscriptionURL string) error {
 	return c.adoptProfile(profile)
 }
 
+// rebuildProfileLocked 由来源列表重建合并视图。调用方须持锁。
+func (c *Core) rebuildProfileLocked() {
+	c.profile = configimport.MergeSources(c.sources)
+}
+
+func newSourceID() string {
+	return fmt.Sprintf("src-%d", time.Now().UnixNano())
+}
+
+// adoptProfile 并入一条新导入：同一订阅链接重复导入刷新该条，
+// 手动粘贴新增一条；已有订阅/节点保留，不再整体覆盖。
 func (c *Core) adoptProfile(profile *configimport.Profile) error {
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
 	c.mu.Lock()
 	wasConnected := c.state == StateConnected || c.state == StateConnecting
-	c.profile = profile
-	c.selectedTag = ""
+	c.sources = configimport.UpsertSource(c.sources, profile, newSourceID)
+	c.rebuildProfileLocked()
 	c.delays = nil
 	c.refreshGenerateLocked()
 	c.persistLocked()
 	// 日志只记节点数，不记订阅 URL/节点凭据。
-	c.logs.add(fmt.Sprintf("导入完成：%d 个节点", len(profile.Nodes)))
+	c.logs.add(fmt.Sprintf("导入完成：%d 个节点（共 %d 条订阅/配置）",
+		len(profile.Nodes), len(c.sources)))
 	c.mu.Unlock()
 	if wasConnected {
 		// 换了节点列表，旧引擎配置已过期：重启使新配置生效，失败如实报。
@@ -375,11 +400,100 @@ func (c *Core) adoptProfile(profile *configimport.Profile) error {
 	return nil
 }
 
-// ClearProfile 清除已导入的配置（断开连接并删掉本地保存的节点）。
+// UpdateSource 重新抓取一条订阅刷新节点（长按菜单「更新」）。
+// 手动导入没有链接，如实报错。抓取失败保留旧节点不动。
+func (c *Core) UpdateSource(ctx context.Context, id string) error {
+	c.mu.Lock()
+	var subURL, label string
+	for _, src := range c.sources {
+		if src.ID == id && src.Profile != nil {
+			subURL = src.Profile.SourceURL
+			label = configimport.SourceLabel(src.Profile)
+		}
+	}
+	c.mu.Unlock()
+	if label == "" {
+		return fmt.Errorf("这条订阅已经不在了，请刷新页面再看")
+	}
+	if strings.TrimSpace(subURL) == "" {
+		return fmt.Errorf("手动导入的没有订阅链接，不能更新；要换节点请重新粘贴导入")
+	}
+	fetcher := c.opts.Fetcher
+	if fetcher == nil {
+		fetcher = &configimport.Fetcher{}
+	}
+	profile, err := fetcher.FetchSubscription(ctx, subURL)
+	if err != nil {
+		return err
+	}
+	// 同链接 upsert 即刷新这一条、保留 ID；连接中会重启生效。
+	if err := c.adoptProfile(profile); err != nil {
+		return err
+	}
+	c.logs.add(fmt.Sprintf("已更新订阅（%s）：%d 个节点", label, len(profile.Nodes)))
+	return nil
+}
+
+// DeleteSource 删除一条订阅/手动导入：它的节点一并移除，其他条
+// 不受影响。选中节点被删时回自动选择（refreshGenerateLocked
+// 校验）；连接中删除后还有节点就重启引擎生效，一条不剩就断开。
+// 日志只记脱敏标识，不记订阅链接。
+func (c *Core) DeleteSource(id string) error {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+	c.mu.Lock()
+	idx := -1
+	for i, src := range c.sources {
+		if src.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		c.mu.Unlock()
+		return fmt.Errorf("这条订阅已经不在了，请刷新页面再看")
+	}
+	label := configimport.SourceLabel(c.sources[idx].Profile)
+	wasConnected := c.state == StateConnected || c.state == StateConnecting
+	c.sources = append(c.sources[:idx], c.sources[idx+1:]...)
+	c.rebuildProfileLocked()
+	c.delays = nil
+	c.refreshGenerateLocked()
+	c.persistLocked()
+	remaining := 0
+	if c.profile != nil {
+		remaining = len(c.profile.Nodes)
+	}
+	c.logs.add(fmt.Sprintf("已删除一条订阅/配置（%s），还剩 %d 个节点", label, remaining))
+	c.mu.Unlock()
+	if !wasConnected {
+		return nil
+	}
+	if remaining == 0 {
+		c.mu.Lock()
+		c.userGen++
+		c.reconnectAttempts = 0
+		c.mu.Unlock()
+		if err := c.disconnectInternal(); err != nil {
+			return err
+		}
+		c.mu.Lock()
+		c.note = "订阅已删除，没有节点了，已断开连接"
+		c.mu.Unlock()
+		return nil
+	}
+	if err := c.restartEngine("删除订阅后重新连接"); err != nil {
+		return fmt.Errorf("订阅已删除，但重新连接失败：%v（点大圆圈可重试连接）", err)
+	}
+	return nil
+}
+
+// ClearProfile 清除全部已导入配置（断开连接并删掉所有订阅/节点）。
 func (c *Core) ClearProfile() error {
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
 	c.mu.Lock()
+	c.sources = nil
 	c.profile = nil
 	c.selectedTag = ""
 	c.delays = nil

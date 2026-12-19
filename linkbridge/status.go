@@ -3,6 +3,8 @@ package linkbridge
 import (
 	"encoding/json"
 	"os"
+
+	"linkgo/internal/configimport"
 )
 
 // StatusJSON 返回当前状态（主 App 界面与扩展共用同一形态，
@@ -28,6 +30,23 @@ func StatusJSON() string {
 		"generateSkippedCount": len(g.generateSkipped),
 		"lastError":            g.lastError,
 	}
+	sources := []map[string]any{}
+	for _, src := range g.sources {
+		if src.Profile == nil {
+			continue
+		}
+		item := map[string]any{
+			"id": src.ID, "kind": configimport.SourceKind(src.Profile),
+			"label":     configimport.SourceLabel(src.Profile),
+			"nodeCount": len(src.Profile.Nodes),
+		}
+		if sub := src.Profile.Subscription; sub != nil {
+			item["upload"], item["download"] = sub.Upload, sub.Download
+			item["total"], item["expire"] = sub.Total, sub.Expire
+		}
+		sources = append(sources, item)
+	}
+	st["sources"] = sources
 	if g.profile != nil {
 		st["profileName"] = g.profile.Name
 		st["source"] = string(g.profile.Source)
@@ -57,11 +76,15 @@ func ListNodesJSON() string {
 		Protocol string `json:"protocol"`
 		Server   string `json:"server"`
 		Port     int    `json:"port"`
+		SourceID string `json:"sourceId"`
 	}
 	nodes := []nodeView{}
-	if g.profile != nil {
-		for _, n := range g.profile.Nodes {
-			nodes = append(nodes, nodeView{n.Name, n.Protocol, n.Server, n.Port})
+	for _, src := range g.sources {
+		if src.Profile == nil {
+			continue
+		}
+		for _, n := range src.Profile.Nodes {
+			nodes = append(nodes, nodeView{n.Name, n.Protocol, n.Server, n.Port, src.ID})
 		}
 	}
 	out, _ := json.Marshal(map[string]any{"ok": true, "nodes": nodes})

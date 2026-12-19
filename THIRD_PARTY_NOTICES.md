@@ -39,7 +39,8 @@
 ## 规则集数据（随程序内嵌分发）
 
 - geosite-cn / geoip-cn 规则集（.srs）自 0.1.3 起随程序内嵌
-  （internal/rulesets/assets/），第一次打开释放到数据目录
+  （internal/rulesets/assets/；安卓 0.1.28 起同一份 .srs 另打进
+  APK assets/rulesets/，连接时释放到 filesDir），第一次打开释放到数据目录
   rulesets/ 并校验 SHA256，生成配置用 type: local 本地规则集，
   首次连接不再联网下载。此前为运行时从远程下载。
 - 来源（SagerNet 官方仓库 rule-set 分支，2026-12-18 下载实测）：
@@ -59,6 +60,15 @@
   订阅，不含任何出口服务器。
 - 本地规则集释放失败或调用方未传本地路径时，配置生成仍可回退
   远程 .srs 下载（地址明示、可更换或关闭，见 internal/singboxgen）。
+
+## ZXing（安卓扫码导入）
+
+- 项目：ZXing core，锁定版本 **3.5.3**，许可证 **Apache License 2.0**。
+- 使用方式：安卓版扫码导入订阅/节点二维码时解码；jar 不进仓库，
+  打包脚本 `android-spike/app/build.sh` 从 Maven Central 下载
+  `com.google.zxing:core:3.5.3` 并校验 SHA256
+  `8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82`，
+  不符即停。源码：https://github.com/zxing/zxing 。
 
 ## 本项目自有代码
 

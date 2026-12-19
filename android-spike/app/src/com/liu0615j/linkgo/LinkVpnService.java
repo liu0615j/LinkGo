@@ -324,8 +324,8 @@ public class LinkVpnService extends VpnService implements PlatformInterface, Com
             options.setTempPath(getCacheDir().getAbsolutePath());
             options.setFixAndroidStack(true);
             options.setCrashReportSource("LinkGo");
-            options.setAppVersion("0.1.27");
-            options.setAppMarketingVersion("0.1.27");
+            options.setAppVersion("0.1.31");
+            options.setAppMarketingVersion("0.1.31");
             options.setLogMaxLines(300);
             options.setOomKillerDisabled(true);
             new File(base, "working").mkdirs();

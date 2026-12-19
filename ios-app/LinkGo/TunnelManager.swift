@@ -2,12 +2,25 @@ import Foundation
 import NetworkExtension
 
 /// 节点列表展示项（不含凭据，来自 GoBridge.listNodes）。
+/// 已导入来源展示项（脱敏：订阅只显示域名，不含完整链接）。
+struct SourceItem: Identifiable, Equatable {
+    var id: String
+    var kind: String
+    var label: String
+    var nodeCount: Int
+    var upload: Int64 = 0
+    var download: Int64 = 0
+    var total: Int64 = 0
+    var expire: Int64 = 0
+}
+
 struct NodeItem: Identifiable, Equatable {
     var name: String
     var `protocol`: String
     var server: String
     var port: Int
-    var id: String { name }
+    var sourceId: String = ""
+    var id: String { sourceId + "/" + name }
 }
 
 // 主 App 侧状态与隧道管理：
@@ -32,6 +45,7 @@ final class TunnelManager: ObservableObject {
     @Published var mode = "rule"
     @Published var selectedNode = ""
     @Published var nodes: [NodeItem] = []
+    @Published var sources: [SourceItem] = []
     @Published var generatedNodeCount = 0
     @Published var generateSkippedCount = 0
 
@@ -81,13 +95,25 @@ final class TunnelManager: ObservableObject {
         selectedNode = st["selectedNode"] as? String ?? ""
         generatedNodeCount = st["generatedNodeCount"] as? Int ?? 0
         generateSkippedCount = st["generateSkippedCount"] as? Int ?? 0
+        let rawSources = st["sources"] as? [[String: Any]] ?? []
+        sources = rawSources.map {
+            SourceItem(id: $0["id"] as? String ?? "",
+                       kind: $0["kind"] as? String ?? "manual",
+                       label: $0["label"] as? String ?? "",
+                       nodeCount: $0["nodeCount"] as? Int ?? 0,
+                       upload: ($0["upload"] as? NSNumber)?.int64Value ?? 0,
+                       download: ($0["download"] as? NSNumber)?.int64Value ?? 0,
+                       total: ($0["total"] as? NSNumber)?.int64Value ?? 0,
+                       expire: ($0["expire"] as? NSNumber)?.int64Value ?? 0)
+        }
         let list = GoBridge.listNodes()
         let raw = list["nodes"] as? [[String: Any]] ?? []
         nodes = raw.map {
             NodeItem(name: $0["name"] as? String ?? "",
                      protocol: $0["protocol"] as? String ?? "",
                      server: $0["server"] as? String ?? "",
-                     port: $0["port"] as? Int ?? 0)
+                     port: $0["port"] as? Int ?? 0,
+                     sourceId: $0["sourceId"] as? String ?? "")
         }
     }
 
@@ -121,6 +147,23 @@ final class TunnelManager: ObservableObject {
         } else {
             importMessage = ""
             lastError = result["error"] as? String ?? "导入失败，请检查内容"
+        }
+    }
+
+    /// 删除一条订阅/手动导入；连接中删除先断开，删完可重新连接。
+    func deleteSource(_ id: String) {
+        if isOn { stop() }
+        lastError = GoBridge.deleteSource(id: id)
+        importMessage = lastError.isEmpty ? "已删除" : ""
+        refresh()
+    }
+
+    /// 长按菜单「更新订阅」：重新抓取刷新这一条。
+    func updateSource(_ id: String) {
+        runBusy {
+            GoBridge.updateSource(id: id)
+        } done: { [weak self] result in
+            self?.applyImportResult(result)
         }
     }
 

@@ -8,9 +8,14 @@ import (
 	"syscall"
 )
 
-// hideWindow 隐藏引擎子进程的控制台窗口。
+// hideWindow 让引擎子进程不弹控制台窗口：HideWindow 藏窗口，
+// CREATE_NO_WINDOW 干脆不给它分配控制台（GUI 版父进程无控制台时，
+// 控制台子进程默认会自己新开一个黑框，必须显式禁止）。
 func hideWindow(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
+	}
 }
 
 // terminateProcess Windows 下子进程没有 SIGTERM 语义，直接 Kill；

@@ -5,11 +5,12 @@
 //   - 单文件版把官方 sing-box 引擎内嵌在程序里，第一次打开自动释放
 //     到数据目录并校验哈希，不用解压、不用把几个文件放一起。
 //   - 双击 LinkGo.exe 启动后自动用默认浏览器打开面板
-//     http://127.0.0.1:18767（--no-open 可关）；控制台窗口保留，
-//     能看到启动信息与报错，启动失败时窗口会停住等回车（--no-pause 可关）。
-//   - 退出路径：面板「设置」里点「退出程序」（推荐，先恢复系统代理
-//     再停引擎）、控制台按 Ctrl+C、直接关控制台窗口（Windows 下注册了
-//     控制台关闭事件处理，尽量清理后退出）。
+//     http://127.0.0.1:18767（--no-open 可关）。Windows 版是 GUI
+//     子系统（-H windowsgui），不再弹黑色控制台窗口挡着；启动信息与
+//     报错写数据目录 linkgo-run.log，启动失败弹窗提示，不静默死。
+//   - 退出路径：面板「设置」里点「退出程序」（先恢复系统代理再停
+//     引擎）。只关浏览器标签不会退出，程序在后台运行；重复双击只会
+//     打开已在运行的那个面板。从终端跑时 Ctrl+C 仍可退出。
 //   - 实在没机会清理的死法（任务管理器结束任务、崩溃、断电）靠
 //     appcore 的启动残留恢复：下次打开程序会自动把系统代理恢复原值。
 //   - 面板端口已被本程序占用时（重复双击），不报错退出，而是直接
@@ -40,6 +41,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -51,25 +53,68 @@ import (
 //go:embed panel.html
 var panelHTML []byte
 
+// cleanupOnPanic 是 main 注册的统一清理（恢复系统代理、停引擎），
+// panic 兜底时调用；未注册前为 nil。
+var cleanupOnPanic func()
+
+// logSink 是数据目录就绪后注册的运行日志写入（linkgo-run.log），
+// fatal/panic 在无控制台时靠它落盘；未注册前为 nil。
+var logSink func(msg string)
+
 func main() {
+	defer func() {
+		if r := recover(); r != nil {
+			msg := fmt.Sprintf("程序意外出错：%v\n%s", r, debug.Stack())
+			if logSink != nil {
+				logSink(msg)
+			}
+			fmt.Fprintln(os.Stderr, msg)
+			if cleanupOnPanic != nil {
+				cleanupOnPanic()
+			}
+			if !hasConsoleWindow() {
+				showMessageBox("链行 LinkGo 出错了",
+					"程序意外出错，已经退出。\n详情记在数据目录的 linkgo-run.log 里，重新双击程序再试。", true)
+			}
+			os.Exit(1)
+		}
+	}()
+	runMain()
+}
+
+func runMain() {
 	port := flag.Int("port", appcore.DefaultPanelPort, "面板监听端口（只绑 127.0.0.1）")
 	dataDir := flag.String("data-dir", "", "数据目录（默认：Windows %LOCALAPPDATA%\\LinkGo，其余用户配置目录/linkgo）")
 	singboxPath := flag.String("singbox", "", "sing-box 二进制路径（默认按 LINKGO_SINGBOX_PATH/数据目录/程序旁/PATH 查找）")
 	noRuleSets := flag.Bool("no-rulesets", false, "关闭规则集（离线验证用；规则模式降级为私有网段直连、其余代理）")
 	noOpen := flag.Bool("no-open", false, "启动后不自动打开浏览器面板")
-	noPause := flag.Bool("no-pause", false, "启动失败时不停住控制台窗口等回车（Windows 双击时默认停住，方便看报错）")
+	noPause := flag.Bool("no-pause", false, "启动失败时不停住控制台窗口等回车（仅从终端跑时有用；双击 GUI 版改弹窗提示）")
 	showVersion := flag.Bool("version", false, "显示版本号后退出")
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("链行 LinkGo %s %s\n", appcore.AppVersion, appcore.AppVersionNote)
+		msg := fmt.Sprintf("链行 LinkGo %s %s", appcore.AppVersion, appcore.AppVersionNote)
+		fmt.Println(msg)
+		if !hasConsoleWindow() {
+			showMessageBox("链行 LinkGo", msg, false)
+		}
 		return
 	}
 
-	// fatal 打印原因后退出；Windows 双击启动时停住窗口，不然报错一闪而过。
+	// fatal 记录原因后退出：落盘 linkgo-run.log；有控制台打印并停住，
+	// 无控制台（双击 GUI 版）弹窗提示，绝不静默死。
 	fatal := func(format string, args ...any) {
-		fmt.Fprintf(os.Stderr, format+"\n", args...)
-		pauseBeforeExit(*noPause)
+		msg := fmt.Sprintf(format, args...)
+		if logSink != nil {
+			logSink("启动失败：" + msg)
+		}
+		fmt.Fprintln(os.Stderr, msg)
+		if hasConsoleWindow() {
+			pauseBeforeExit(*noPause)
+		} else {
+			showMessageBox("链行 LinkGo 启动失败",
+				msg+"\n\n详情记在数据目录的 linkgo-run.log 里。", true)
+		}
 		os.Exit(1)
 	}
 
@@ -80,25 +125,6 @@ func main() {
 		if err != nil {
 			fatal("找不到数据目录：%v", err)
 		}
-	}
-
-	addr := net.JoinHostPort("127.0.0.1", fmt.Sprint(*port))
-	panelURL := "http://" + addr
-
-	// 先占面板端口再建核心：重复双击时第二个实例在这里就发现已有实例，
-	// 直接打开它的面板退出，不会去动系统代理残留检查、更不会抢引擎。
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		if probeExistingPanel(panelURL) {
-			fmt.Printf("链行 LinkGo 已经在运行了，面板在这里：%s\n", panelURL)
-			if !*noOpen {
-				if oerr := openBrowser(panelURL); oerr != nil {
-					fmt.Printf("没能自动打开浏览器，请手动打开上面的地址。\n")
-				}
-			}
-			return
-		}
-		fatal("面板端口 %s 被别的程序占用或无法监听：%v\n请先关掉占用这个端口的程序，再重新打开链行 LinkGo。", addr, err)
 	}
 
 	// 运行日志：程序若被杀毒软件杀掉或意外退出，数据目录里留一行记录，
@@ -112,7 +138,40 @@ func main() {
 		_ = f.Close()
 	}
 	_ = os.MkdirAll(dir, 0o700)
+	logSink = runLog
+
+	addr := net.JoinHostPort("127.0.0.1", fmt.Sprint(*port))
+	panelURL := "http://" + addr
+
+	// 先占面板端口再建核心：重复双击时第二个实例在这里就发现已有实例，
+	// 直接打开它的面板退出，不会去动系统代理残留检查、更不会抢引擎。
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		if probeExistingPanel(panelURL) {
+			fmt.Printf("链行 LinkGo 已经在运行了，面板在这里：%s\n", panelURL)
+			if !*noOpen {
+				if oerr := openBrowser(panelURL); oerr != nil {
+					fmt.Printf("没能自动打开浏览器，请手动打开上面的地址。\n")
+					if !hasConsoleWindow() {
+						showMessageBox("链行 LinkGo 已经在运行了",
+							"没能自动打开浏览器，请手动打开面板：\n"+panelURL, false)
+					}
+				}
+			}
+			return
+		}
+		fatal("面板端口 %s 被别的程序占用或无法监听：%v\n请先关掉占用这个端口的程序，再重新打开链行 LinkGo。", addr, err)
+	}
+
 	runLog("启动 链行 LinkGo " + appcore.AppVersion)
+	if !hasConsoleWindow() {
+		// 无控制台时 stdout/stderr 无处可去：重定向到运行日志，
+		// 这样 fmt 打印与其它 goroutine 的 runtime panic 都能落盘。
+		if lf, err := os.OpenFile(dir+"/linkgo-run.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			os.Stdout = lf
+			os.Stderr = lf
+		}
+	}
 
 	var core *appcore.Core
 	var server *http.Server
@@ -130,6 +189,8 @@ func main() {
 		})
 	}
 
+	cleanupOnPanic = shutdown
+
 	// 单文件版：没显式指定引擎时，先把内嵌引擎释放到数据目录。
 	// 释放失败就停住说明，不开一个连不上的面板让用户白试。
 	enginePath := *singboxPath
@@ -139,7 +200,7 @@ func main() {
 			ep, eerr := appcore.EnsureEmbeddedEngine(dir, files)
 			if eerr != nil {
 				_ = ln.Close()
-				fatal("连接引擎准备失败：%v\n请把这个黑色窗口拍照反馈；也可能是杀毒软件拦了，先不要乱点允许。", eerr)
+				fatal("连接引擎准备失败：%v\n也可能是杀毒软件拦了，先不要乱点允许；把这个弹窗拍照反馈。", eerr)
 			}
 			enginePath = ep
 		}
@@ -167,14 +228,14 @@ func main() {
 	if st.Engine.Available {
 		fmt.Printf("sing-box 引擎：%s（锁定版本 %s）\n", st.Engine.FileName, st.Engine.PinnedVersion)
 	} else {
-		fmt.Printf("还没找到 sing-box 引擎（锁定版本 %s）。面板可先打开导入，但连接会失败，请把这个黑色窗口拍照反馈。\n", st.Engine.PinnedVersion)
+		fmt.Printf("还没找到 sing-box 引擎（锁定版本 %s）。面板可先打开导入，但连接会失败，请把面板拍照反馈。\n", st.Engine.PinnedVersion)
 	}
 	if st.Note != "" {
 		// 如启动时自动恢复了残留系统代理，控制台也明示。
 		fmt.Println(st.Note)
 	}
-	fmt.Println("退出：在面板「设置」里点「退出程序」，或在此窗口按 Ctrl+C（都会恢复系统代理、停止引擎）。")
-	fmt.Println("注意：只关浏览器标签不会退出程序；这个控制台窗口开着，程序就在运行。")
+	fmt.Println("退出：在面板「设置」里点「退出程序」（会恢复系统代理、停止引擎）。")
+	fmt.Println("注意：只关浏览器标签不会退出程序，程序在后台运行；重复双击只打开面板。")
 
 	// Ctrl+C / SIGTERM / 关终端（SIGHUP）退出清理。
 	sigCh := make(chan os.Signal, 2)
@@ -184,8 +245,9 @@ func main() {
 		shutdown()
 	}()
 
-	// Windows 关控制台窗口/注销/关机事件：尽量清理后退出
-	// （非 Windows 为 no-op，靠上面的信号）。
+	// Windows 控制台关闭/注销/关机事件：尽量清理后退出
+	// （GUI 版无控制台时注册可能不生效，注销/关机靠启动残留恢复兜底；
+	// 非 Windows 为 no-op，靠上面的信号）。
 	registerConsoleCloseHandler(func() {
 		shutdown()
 		os.Exit(0)
@@ -212,10 +274,13 @@ func main() {
 	shutdown()
 	runLog("已退出")
 	if !quitRequested.Load() {
-		// 不是从面板退出的（关窗口/Ctrl+C 除外都会走到这里）：停住窗口
-		// 让用户看清并拍照，不要无声消失。
-		fmt.Println("程序已退出。如果不是你关的，请把这个黑色窗口拍照反馈。")
-		pauseBeforeExit(*noPause)
+		// 不是从面板退出的：有控制台停住看清，无控制台只落盘，
+		// 不弹窗打扰（Ctrl+C/信号退出是用户主动操作）。
+		fmt.Println("程序已退出。")
+		runLog("非面板退出（信号/服务结束）")
+		if hasConsoleWindow() {
+			pauseBeforeExit(*noPause)
+		}
 	}
 }
 
@@ -248,10 +313,11 @@ func probeExistingPanel(panelURL string) bool {
 	return false
 }
 
-// pauseBeforeExit 在 Windows 双击启动失败时停住控制台窗口等回车，
-// 免得报错一闪而过。非 Windows、--no-pause、或 stdin 不是控制台时不停。
+// pauseBeforeExit 从终端跑且启动失败时停住控制台窗口等回车，
+// 免得报错一闪而过。无控制台（双击 GUI 版）、非 Windows、--no-pause、
+// 或 stdin 不是控制台时不停（GUI 版改弹窗，见 fatal）。
 func pauseBeforeExit(noPause bool) {
-	if noPause || runtime.GOOS != "windows" {
+	if noPause || runtime.GOOS != "windows" || !hasConsoleWindow() {
 		return
 	}
 	fi, err := os.Stdin.Stat()

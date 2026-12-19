@@ -56,6 +56,9 @@ type Profile struct {
 	DetectedFormat SourceType
 	// SourceURL 是订阅链接（仅订阅导入时有值）。
 	SourceURL string
+	// Subscription 订阅流量/到期（响应头 Subscription-Userinfo，
+	// 没有就为 nil，不编数字）。
+	Subscription *SubscriptionInfo
 	// Nodes 是解析出的节点列表。
 	Nodes []Node
 	// RawClashYAML 是 Clash YAML 原文透传保存（仅 Clash 导入时有值），
@@ -67,4 +70,12 @@ type Profile struct {
 	RuleCount int
 	// Warnings 记录导入时跳过个别坏节点等非致命问题，供界面提示用户。
 	Warnings []string
+}
+
+// SubscriptionInfo 是订阅响应头给的流量与到期信息（字节/Unix 秒）。
+type SubscriptionInfo struct {
+	Upload   int64
+	Download int64
+	Total    int64
+	Expire   int64
 }

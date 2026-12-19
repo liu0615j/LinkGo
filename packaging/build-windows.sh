@@ -22,7 +22,7 @@
 # 可调环境变量：GO / OUTPUT_DIR / SINGBOX_ZIP / SKIP_TESTS=1（正式发包不要跳）
 set -euo pipefail
 
-VERSION="0.1.16"
+VERSION="0.1.21"
 SINGBOX_VERSION="1.14.9"
 SINGBOX_ASSET="sing-box-${SINGBOX_VERSION}-windows-amd64.zip"
 SINGBOX_URL="https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/${SINGBOX_ASSET}"
@@ -140,8 +140,10 @@ fi
 # --- 4. 交叉编译单文件 exe ---
 EXE_OUT="$OUTPUT_DIR/$EXE_NAME"
 echo "交叉编译单文件 $EXE_NAME（windows/amd64，引擎内嵌，版本 ${VERSION} 试用版）…"
+# -H windowsgui：GUI 子系统，双击不弹黑色控制台窗口，只打开面板；
+# 报错走弹窗+数据目录 linkgo-run.log（见 cmd/linkgo/main.go）。
 GOOS=windows GOARCH=amd64 "$GO" build -trimpath -tags linkgo_embed_engine \
-  -ldflags "-s -w" -o "$EXE_OUT.part" ./cmd/linkgo
+  -ldflags "-s -w -H windowsgui" -o "$EXE_OUT.part" ./cmd/linkgo
 mv "$EXE_OUT.part" "$EXE_OUT"
 
 echo

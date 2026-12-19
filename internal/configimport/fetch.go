@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -124,6 +125,7 @@ func (f *Fetcher) FetchSubscription(ctx context.Context, subscriptionURL string)
 	// ParseContent 已填好 DetectedFormat（内容实际格式），这里只改来源。
 	profile.Source = SourceSubscription
 	profile.SourceURL = subscriptionURL
+	profile.Subscription = parseSubscriptionUserinfo(resp.Header.Get("Subscription-Userinfo"))
 	return profile, nil
 }
 
@@ -325,4 +327,39 @@ func isConnectionLayerError(err error) bool {
 		return true
 	}
 	return false
+}
+
+// parseSubscriptionUserinfo 解析 "upload=..; download=..; total=..; expire=.."
+// 响应头。没有/解析不出任何字段返回 nil，界面就不显示流量行。
+func parseSubscriptionUserinfo(v string) *SubscriptionInfo {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return nil
+	}
+	info := &SubscriptionInfo{}
+	found := false
+	for _, part := range strings.Split(v, ";") {
+		kv := strings.SplitN(part, "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(kv[1]), 10, 64)
+		if err != nil || n < 0 {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(kv[0])) {
+		case "upload":
+			info.Upload, found = n, true
+		case "download":
+			info.Download, found = n, true
+		case "total":
+			info.Total, found = n, true
+		case "expire":
+			info.Expire, found = n, true
+		}
+	}
+	if !found {
+		return nil
+	}
+	return info
 }
