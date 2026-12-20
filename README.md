@@ -13,6 +13,7 @@
 ## 联系方式
 
 - Telegram：[@liu0615l](https://t.me/liu0615l)
+- 客服机器人：[链行客服 @lianxing0615bot](https://t.me/lianxing0615bot)（自动回复下载地址、常见问题）
 - 邮箱：[0615liuj@gmail.com](mailto:0615liuj@gmail.com)
 
 ## 下载试用版
