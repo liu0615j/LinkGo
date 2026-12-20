@@ -14,6 +14,7 @@
 
 - Telegram：[@liu0615l](https://t.me/liu0615l)
 - 客服机器人：[链行客服 @lianxing0615bot](https://t.me/lianxing0615bot)（自动回复下载地址、常见问题）
+- 免费工具箱：[链行工具箱](https://lianxing-tools-0615.pages.dev/)（节点转换、二维码生成、图片压缩等，本地处理不上传）
 - 邮箱：[0615liuj@gmail.com](mailto:0615liuj@gmail.com)
 
 ## 下载试用版
