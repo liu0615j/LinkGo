@@ -108,7 +108,7 @@ public class LinkVpnService extends VpnService implements PlatformInterface, Com
         return "连接中…已等 " + waited + " 秒（最多等 "
                 + CONNECT_TIMEOUT_SECONDS + " 秒）"
                 + (step.isEmpty() ? "" : "\n当前步：" + step)
-                + "\n等不及可点「取消连接」";
+                + "\n等不及可点圆圈取消";
     }
     /** 用户在连接中点取消：立刻改界面状态，不等内核线程返回。 */
     public static void cancelConnecting() {
@@ -324,8 +324,8 @@ public class LinkVpnService extends VpnService implements PlatformInterface, Com
             options.setTempPath(getCacheDir().getAbsolutePath());
             options.setFixAndroidStack(true);
             options.setCrashReportSource("LinkGo");
-            options.setAppVersion("0.1.31");
-            options.setAppMarketingVersion("0.1.31");
+            options.setAppVersion("0.1.32");
+            options.setAppMarketingVersion("0.1.32");
             options.setLogMaxLines(300);
             options.setOomKillerDisabled(true);
             new File(base, "working").mkdirs();

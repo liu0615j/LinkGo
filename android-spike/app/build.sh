@@ -70,9 +70,9 @@ fi
 "$BUILD_TOOLS/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
 "$BUILD_TOOLS/apksigner" sign --ks build/debug.keystore --ks-pass pass:android \
   --key-pass pass:android --ks-key-alias androiddebugkey \
-  --out build/LinkGo-Android-0.1.31-debug.apk build/aligned.apk
-"$BUILD_TOOLS/apksigner" verify --print-certs build/LinkGo-Android-0.1.31-debug.apk | head -3
-"$BUILD_TOOLS/aapt2" dump badging build/LinkGo-Android-0.1.31-debug.apk | head -3
-ls -l build/LinkGo-Android-0.1.31-debug.apk
-sha256sum build/LinkGo-Android-0.1.31-debug.apk
-echo "== 完成：app/build/LinkGo-Android-0.1.31-debug.apk（debug 签名，未真机验证）=="
+  --out build/LinkGo-Android-0.1.32-debug.apk build/aligned.apk
+"$BUILD_TOOLS/apksigner" verify --print-certs build/LinkGo-Android-0.1.32-debug.apk | head -3
+"$BUILD_TOOLS/aapt2" dump badging build/LinkGo-Android-0.1.32-debug.apk | head -3
+ls -l build/LinkGo-Android-0.1.32-debug.apk
+sha256sum build/LinkGo-Android-0.1.32-debug.apk
+echo "== 完成：app/build/LinkGo-Android-0.1.32-debug.apk（debug 签名，未真机验证）=="

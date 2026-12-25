@@ -11,6 +11,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.graphics.Typeface;
+import android.graphics.Outline;
+import android.graphics.drawable.GradientDrawable;
+import android.view.ViewOutlineProvider;
+import android.widget.ImageView;
+import android.widget.ProgressBar;
 import android.text.InputType;
 import android.text.Spannable;
 import android.text.SpannableStringBuilder;
@@ -74,7 +79,10 @@ public class MainActivity extends Activity {
 
     private TextView homeStatus;
     private TextView homeNode;
-    private Button connectButton;
+    private TextView homeAction;
+    private TextView homeModeHint;
+    private FrameLayout connectCircle;
+    private ProgressBar connectProgress;
     private Button[] modeButtons = new Button[3];
     private EditText urlInput;
     private EditText pasteInput;
@@ -140,12 +148,22 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.WHITE);
 
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.BOTTOM);
+        titleRow.setPadding(dp(16), dp(14), dp(16), dp(10));
         TextView title = new TextView(this);
-        title.setText("链行 LinkGo（试用版 0.1.31）");
-        title.setTextSize(20);
+        title.setText("链行 LinkGo");
+        title.setTextSize(22);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(Color.BLACK);
-        title.setPadding(dp(16), dp(14), dp(16), dp(10));
-        root.addView(title);
+        titleRow.addView(title);
+        TextView version = new TextView(this);
+        version.setText("  试用版 0.1.32");
+        version.setTextSize(12);
+        version.setTextColor(Color.rgb(107, 114, 128));
+        titleRow.addView(version);
+        root.addView(titleRow);
 
         ScrollView scroll = new ScrollView(this);
         FrameLayout frame = new FrameLayout(this);
@@ -154,6 +172,8 @@ public class MainActivity extends Activity {
         pages[2] = buildDataPage();
         pages[3] = buildSettingsPage();
         for (LinearLayout p : pages) frame.addView(p);
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        pages[0].setMinimumHeight(Math.max(dp(520), screenH - dp(170)));
         scroll.addView(frame);
         root.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -182,7 +202,9 @@ public class MainActivity extends Activity {
         currentTab = idx;
         for (int i = 0; i < 4; i++) {
             pages[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
-            tabButtons[i].setBackgroundColor(i == idx ? Color.rgb(219, 234, 254) : Color.WHITE);
+            tabButtons[i].setBackground(roundedBg(i == idx
+                    ? Color.rgb(219, 234, 254) : Color.WHITE,
+                    i == idx ? Color.rgb(147, 197, 253) : Color.WHITE, 12, 0));
             tabButtons[i].setTextColor(i == idx ? Color.rgb(30, 64, 175) : Color.BLACK);
         }
         if (idx == 2) refreshData();
@@ -218,16 +240,79 @@ public class MainActivity extends Activity {
 
     // ---------- 首页 ----------
 
+    private GradientDrawable roundedBg(int fill, int stroke, int radiusDp, int strokeDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.RECTANGLE);
+        d.setColor(fill);
+        d.setCornerRadius(dp(radiusDp));
+        if (strokeDp > 0) d.setStroke(dp(strokeDp), stroke);
+        return d;
+    }
+
+    private View spacer(float weight) {
+        View v = new View(this);
+        v.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, weight));
+        return v;
+    }
+
     private LinearLayout buildHomePage() {
         LinearLayout p = page();
-        homeStatus = label("未连接", 24);
-        p.addView(homeStatus);
+
+        // 节点情况卡片（数据来自现有导入摘要，不写死）
         homeNode = label("还没有节点，先到「配置」导入你自己的订阅或节点", 15);
-        p.addView(homeNode);
-        connectButton = button("连接");
-        connectButton.setOnClickListener(v -> toggleConnect());
-        p.addView(connectButton);
-        p.addView(label("分流模式", 16));
+        homeNode.setPadding(dp(14), dp(12), dp(14), dp(12));
+        homeNode.setBackground(roundedBg(Color.rgb(248, 250, 252),
+                Color.rgb(203, 213, 225), 14, 1));
+        p.addView(homeNode, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        p.addView(spacer(1f));
+
+        // 大圆圈开关：点圆圈 = 原来的连接/断开/取消逻辑
+        connectCircle = new FrameLayout(this);
+        connectCircle.setClickable(true);
+        connectCircle.setFocusable(true);
+        connectCircle.setContentDescription("连接开关");
+        connectCircle.setOnClickListener(v -> toggleConnect());
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.mipmap.ic_launcher);
+        icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        icon.setClipToOutline(true);
+        icon.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                outline.setOval(0, 0, view.getWidth(), view.getHeight());
+            }
+        });
+        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(dp(150), dp(150));
+        iconLp.gravity = Gravity.CENTER;
+        connectCircle.addView(icon, iconLp);
+        connectProgress = new ProgressBar(this);
+        connectProgress.setVisibility(View.GONE);
+        FrameLayout.LayoutParams progLp = new FrameLayout.LayoutParams(dp(64), dp(64));
+        progLp.gravity = Gravity.CENTER;
+        connectCircle.addView(connectProgress, progLp);
+        LinearLayout.LayoutParams circleLp = new LinearLayout.LayoutParams(dp(190), dp(190));
+        circleLp.gravity = Gravity.CENTER_HORIZONTAL;
+        p.addView(connectCircle, circleLp);
+
+        homeAction = label("点击连接", 18);
+        homeAction.setTypeface(Typeface.DEFAULT_BOLD);
+        homeAction.setGravity(Gravity.CENTER);
+        homeAction.setPadding(0, dp(14), 0, dp(2));
+        p.addView(homeAction);
+
+        homeStatus = label("未连接", 14);
+        homeStatus.setGravity(Gravity.CENTER);
+        homeStatus.setTextColor(Color.rgb(107, 114, 128));
+        p.addView(homeStatus);
+
+        p.addView(spacer(1f));
+
+        TextView modeTitle = label("分流模式", 14);
+        modeTitle.setTextColor(Color.rgb(107, 114, 128));
+        p.addView(modeTitle);
         LinearLayout modes = new LinearLayout(this);
         modes.setOrientation(LinearLayout.HORIZONTAL);
         String[] modeNames = {"规则", "全局", "直连"};
@@ -237,36 +322,61 @@ public class MainActivity extends Activity {
             Button b = button(modeNames[i]);
             b.setOnClickListener(v -> setMode(value));
             modeButtons[i] = b;
-            modes.addView(b, new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+            if (i > 0) lp.leftMargin = dp(8);
+            modes.addView(b, lp);
         }
         p.addView(modes);
-        p.addView(label("规则模式：国内网站直连、国外走代理，"
-                + "私有网段直连。软件里没有内置节点，不导入就连不了。", 13));
+        homeModeHint = label("", 13);
+        homeModeHint.setTextColor(Color.rgb(107, 114, 128));
+        homeModeHint.setGravity(Gravity.CENTER);
+        p.addView(homeModeHint);
         return p;
     }
 
     private void refreshHome() {
-        homeStatus.setText(LinkVpnService.statusDetail());
+        String detail = LinkVpnService.statusDetail();
         boolean running = LinkVpnService.isRunning();
         boolean connecting = LinkVpnService.isConnecting();
-        connectButton.setText(connecting ? "取消连接" : running ? "断开" : "连接");
+        homeStatus.setText(detail);
+        homeStatus.setTextColor(detail.startsWith("连接失败")
+                ? Color.rgb(220, 38, 38) : Color.rgb(107, 114, 128));
+        homeAction.setText(connecting ? "连接中…点圆圈取消"
+                : running ? "已连接 · 点击断开" : "点击连接");
+        homeAction.setTextColor(running ? Color.rgb(22, 163, 74) : Color.BLACK);
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(running ? Color.rgb(220, 252, 231)
+                : connecting ? Color.rgb(219, 234, 254) : Color.WHITE);
+        ring.setStroke(dp(4), running ? Color.rgb(34, 197, 94)
+                : connecting ? Color.rgb(59, 130, 246) : Color.rgb(148, 163, 184));
+        connectCircle.setBackground(ring);
+        connectProgress.setVisibility(connecting ? View.VISIBLE : View.GONE);
         String mode = prefs.getString("mode", "rule");
         String[] values = {"rule", "global", "direct"};
+        String[] names = {"规则", "全局", "直连"};
+        String[] hints = {"规则：国内直连、国外走代理",
+                "全局：全部走代理", "直连：全部直连，不走节点"};
         for (int i = 0; i < 3; i++) {
             boolean sel = values[i].equals(mode);
-            modeButtons[i].setBackgroundColor(sel ? Color.rgb(219, 234, 254) : Color.WHITE);
+            modeButtons[i].setText(sel ? "✓ " + names[i] : names[i]);
+            modeButtons[i].setBackground(roundedBg(sel
+                    ? Color.rgb(219, 234, 254) : Color.rgb(248, 250, 252),
+                    sel ? Color.rgb(59, 130, 246) : Color.rgb(203, 213, 225),
+                    12, sel ? 2 : 1));
             modeButtons[i].setTextColor(sel ? Color.rgb(30, 64, 175) : Color.BLACK);
+            if (sel) homeModeHint.setText(hints[i]
+                    + " · 软件不内置节点，不导入连不了");
         }
         if (summary == null) {
             homeNode.setText("还没有节点，先到「配置」导入你自己的订阅或节点");
         } else {
             String selected = prefs.getString("selectedName", "");
-            homeNode.setText("共 " + summary.optInt("nodeCount") + " 个节点，可用 "
-                    + summary.optInt("usableCount") + " 个"
-                    + (selected.isEmpty() ? "，自动选最快" : "，当前选：" + selected)
-                    + (running ? "\n已连接后请打开浏览器试一下；打不开就到「配置」"
-                            + "测延迟，换一个毫秒小的节点再连。" : ""));
+            homeNode.setText("共 " + summary.optInt("nodeCount") + " 个节点 · 可用 "
+                    + summary.optInt("usableCount") + " 个 · "
+                    + (selected.isEmpty() ? "自动选最快" : "当前选：" + selected)
+                    + (running ? "\n打开浏览器试一下；打不开就到「配置」测延迟，"
+                            + "换一个毫秒小的节点再连。" : ""));
         }
     }
 
@@ -1086,7 +1196,7 @@ public class MainActivity extends Activity {
         shareInfo = label("", 14);
         p.addView(shareInfo);
         p.addView(label("关于", 16));
-        p.addView(label("链行 LinkGo（工作名）试用版 0.1.31，未真机验证，"
+        p.addView(label("链行 LinkGo（工作名）试用版 0.1.32，未真机验证，"
                 + "不能给客户使用。内核 sing-box（GPL-3.0），"
                 + "关于与许可证见随包说明。软件不内置节点、不设账号后台。", 13));
         return p;
