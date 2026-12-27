@@ -28,7 +28,6 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -78,7 +77,6 @@ public class MainActivity extends Activity {
     private int currentTab = 0;
 
     private TextView homeStatus;
-    private TextView homeNode;
     private TextView homeAction;
     private TextView homeModeHint;
     private FrameLayout connectCircle;
@@ -159,7 +157,7 @@ public class MainActivity extends Activity {
         title.setTextColor(Color.BLACK);
         titleRow.addView(title);
         TextView version = new TextView(this);
-        version.setText("  试用版 0.1.32");
+        version.setText("  试用版 0.1.37");
         version.setTextSize(12);
         version.setTextColor(Color.rgb(107, 114, 128));
         titleRow.addView(version);
@@ -259,15 +257,7 @@ public class MainActivity extends Activity {
     private LinearLayout buildHomePage() {
         LinearLayout p = page();
 
-        // 节点情况卡片（数据来自现有导入摘要，不写死）
-        homeNode = label("还没有节点，先到「配置」导入你自己的订阅或节点", 15);
-        homeNode.setPadding(dp(14), dp(12), dp(14), dp(12));
-        homeNode.setBackground(roundedBg(Color.rgb(248, 250, 252),
-                Color.rgb(203, 213, 225), 14, 1));
-        p.addView(homeNode, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-
+        // 大圆圈上面的节点数卡片 tai 要求去掉，首页只留圆圈和模式。
         p.addView(spacer(1f));
 
         // 大圆圈开关：点圆圈 = 原来的连接/断开/取消逻辑
@@ -367,16 +357,6 @@ public class MainActivity extends Activity {
             modeButtons[i].setTextColor(sel ? Color.rgb(30, 64, 175) : Color.BLACK);
             if (sel) homeModeHint.setText(hints[i]
                     + " · 软件不内置节点，不导入连不了");
-        }
-        if (summary == null) {
-            homeNode.setText("还没有节点，先到「配置」导入你自己的订阅或节点");
-        } else {
-            String selected = prefs.getString("selectedName", "");
-            homeNode.setText("共 " + summary.optInt("nodeCount") + " 个节点 · 可用 "
-                    + summary.optInt("usableCount") + " 个 · "
-                    + (selected.isEmpty() ? "自动选最快" : "当前选：" + selected)
-                    + (running ? "\n打开浏览器试一下；打不开就到「配置」测延迟，"
-                            + "换一个毫秒小的节点再连。" : ""));
         }
     }
 
@@ -774,6 +754,28 @@ public class MainActivity extends Activity {
     }
 
     /**
+     * 一条来源的节点个数。nodeCount 只在 mergedSummary 时写进当时那份
+     * sources，展开/收起、选节点、测延迟后用 loadSources() 重画列表时
+     * 新读出的 sources 没有这个字段，直接读会一直显示 0 个节点；
+     * 所以优先按 summary 里属于这条来源的节点现数。
+     */
+    private int sourceNodeCount(JSONObject src) {
+        if (summary != null) {
+            JSONArray nodes = summary.optJSONArray("nodes");
+            if (nodes != null) {
+                String id = src.optString("id");
+                int n = 0;
+                for (int j = 0; j < nodes.length(); j++) {
+                    JSONObject node = nodes.optJSONObject(j);
+                    if (node != null && id.equals(node.optString("sourceId"))) n++;
+                }
+                return n;
+            }
+        }
+        return src.optInt("nodeCount");
+    }
+
+    /**
      * 配置页订阅分组：订阅行默认收起，点行展开/收起它的节点，
      * 长按行弹出菜单（测试延迟/更新订阅/删除，删除红色在最下面）。
      */
@@ -795,7 +797,7 @@ public class MainActivity extends Activity {
                     ? "订阅 " + (++subNo) + " · " + sourceHost(src)
                     : "手动导入 " + (++manualNo);
             final String id = src.optString("id");
-            final int count = src.optInt("nodeCount");
+            final int count = sourceNodeCount(src);
             final boolean open = expanded.contains(id);
             Button header = button((open ? "▾ " : "▸ ") + title
                     + "（" + count + " 个节点）");
@@ -900,44 +902,136 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
-    private RadioButton nodeButton(int i, JSONObject n, String selectedTag) {
+
+    /**
+     * 节点一行（tai 2026-12-27 发参考照片定）：最左边选中才有小橙点，
+     * 接着国家圆标（圆里是国家代码字母），名字一行、协议一行在下面，
+     * 右边延迟毫秒变色。没选中的左边空着，点整行选中。
+     */
+    private View nodeButton(int i, JSONObject n, String selectedTag) {
         String name = n.optString("name");
         String tag = n.optString("tag");
         boolean usable = n.optBoolean("usable");
         boolean selected = usable && !tag.isEmpty() && tag.equals(selectedTag);
-        RadioButton rb = new RadioButton(this);
-        String delayText = "";
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(6), dp(8), dp(10), dp(8));
+        row.setBackgroundColor(selected ? Color.rgb(219, 234, 254) : Color.WHITE);
+
+        TextView dot = label(selected ? "●" : "", 11);
+        dot.setPadding(0, 0, 0, 0);
+        dot.setTextColor(Color.rgb(249, 115, 22));
+        dot.setGravity(Gravity.CENTER);
+        row.addView(dot, new LinearLayout.LayoutParams(dp(18),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        String code = countryCode(name);
+        TextView badge = label("", 11);
+        badge.setPadding(0, 0, 0, 0);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setTextColor(Color.WHITE);
+        badge.setGravity(Gravity.CENTER);
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(badgeColor(code));
+        badge.setBackground(circle);
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(12), dp(12));
+        badgeLp.leftMargin = dp(2);
+        badgeLp.rightMargin = dp(10);
+        row.addView(badge, badgeLp);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView nameView = label(name, 15);
+        nameView.setPadding(0, 0, 0, 0);
+        nameView.setTextColor(usable ? Color.BLACK : Color.rgb(156, 163, 175));
+        nameView.setSingleLine(true);
+        nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        texts.addView(nameView);
+        String sub = usable ? n.optString("protocol").toUpperCase(java.util.Locale.ROOT)
+                : "不支持：" + n.optString("skipReason");
+        TextView subView = label(sub, 12);
+        subView.setPadding(0, dp(2), 0, 0);
+        subView.setTextColor(Color.rgb(107, 114, 128));
+        subView.setSingleLine(true);
+        subView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        texts.addView(subView);
+        row.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
         if (usable) {
             DelayResult d = delays.get(i);
-            if (d == null) delayText = "　未测";
-            else if ("ok".equals(d.state)) delayText = "　" + d.ms + "ms";
-            else if ("timeout".equals(d.state)) delayText = "　超时";
-            else delayText = "　失败";
-        }
-        SpannableStringBuilder label = new SpannableStringBuilder(
-                (selected ? "✓ " : "") + name + "（" + n.optString("protocol") + "）");
-        if (!delayText.isEmpty()) {
-            int start = label.length();
-            label.append(delayText);
+            String delayText;
             int color = Color.rgb(136, 136, 136);
-            DelayResult d = delays.get(i);
-            if (d != null && "ok".equals(d.state)) {
+            if (d == null) delayText = "未测";
+            else if ("ok".equals(d.state)) {
+                delayText = d.ms + "ms";
                 color = d.ms < 300 ? Color.rgb(22, 163, 74)
                         : (d.ms < 800 ? Color.rgb(217, 119, 6) : Color.rgb(220, 38, 38));
-            }
-            label.setSpan(new ForegroundColorSpan(color), start, label.length(),
-                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-            label.setSpan(new StyleSpan(Typeface.BOLD), start, label.length(),
-                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else if ("timeout".equals(d.state)) delayText = "超时";
+            else delayText = "失败";
+            TextView delayView = label(delayText, 13);
+            delayView.setPadding(dp(8), 0, 0, 0);
+            delayView.setTypeface(Typeface.DEFAULT_BOLD);
+            delayView.setTextColor(color);
+            row.addView(delayView);
         }
-        if (!usable) label.append("\n").append(n.optString("skipReason"));
-        rb.setText(label);
-        rb.setEnabled(usable && !tag.isEmpty());
-        rb.setChecked(selected);
-        styleSelected(rb, selected);
-        rb.setOnClickListener(v -> selectNode(tag, name));
-        return rb;
+
+        if (usable && !tag.isEmpty()) {
+            row.setClickable(true);
+            row.setOnClickListener(v -> selectNode(tag, name));
+        }
+        return row;
     }
+
+    /** 从节点名认国家代码：开头两个大写字母，或名字里的中文国名。认不出返回空。 */
+    private String countryCode(String name) {
+        if (name == null) return "";
+        String t = name.trim();
+        // 去掉开头的国旗符号等非字母字符再看代码。
+        int k = 0;
+        while (k < t.length() && !Character.isLetter(t.charAt(k))) k++;
+        t = t.substring(k);
+        if (t.length() >= 2 && Character.isUpperCase(t.charAt(0))
+                && Character.isUpperCase(t.charAt(1))
+                && (t.length() == 2 || !Character.isLetter(t.charAt(2)))) {
+            return t.substring(0, 2);
+        }
+        String[][] known = {
+                {"日本", "JP"}, {"新加坡", "SG"}, {"台湾", "TW"}, {"香港", "HK"},
+                {"韩国", "KR"}, {"美国", "US"}, {"英国", "GB"}, {"德国", "DE"},
+                {"法国", "FR"}, {"荷兰", "NL"}, {"印度", "IN"}, {"加拿大", "CA"},
+                {"澳大利亚", "AU"}, {"澳洲", "AU"}, {"俄罗斯", "RU"}, {"土耳其", "TR"},
+                {"巴西", "BR"}, {"阿根廷", "AR"}, {"墨西哥", "MX"}, {"西班牙", "ES"},
+                {"意大利", "IT"}, {"瑞士", "CH"}, {"瑞典", "SE"}, {"挪威", "NO"},
+                {"芬兰", "FI"}, {"丹麦", "DK"}, {"波兰", "PL"}, {"乌克兰", "UA"},
+                {"越南", "VN"}, {"泰国", "TH"}, {"马来西亚", "MY"}, {"印度尼西亚", "ID"},
+                {"印尼", "ID"}, {"菲律宾", "PH"}, {"阿联酋", "AE"}, {"迪拜", "AE"},
+                {"沙特", "SA"}, {"南非", "ZA"}, {"埃及", "EG"}, {"尼日利亚", "NG"},
+                {"智利", "CL"}, {"哥伦比亚", "CO"}, {"秘鲁", "PE"}, {"新西兰", "NZ"},
+                {"爱尔兰", "IE"}, {"奥地利", "AT"}, {"比利时", "BE"}, {"捷克", "CZ"},
+                {"匈牙利", "HU"}, {"罗马尼亚", "RO"}, {"保加利亚", "BG"}, {"希腊", "GR"},
+                {"葡萄牙", "PT"}, {"冰岛", "IS"}, {"以色列", "IL"}, {"巴基斯坦", "PK"},
+                {"孟加拉", "BD"}, {"斯里兰卡", "LK"}, {"尼泊尔", "NP"}, {"哈萨克斯坦", "KZ"},
+                {"蒙古", "MN"}, {"柬埔寨", "KH"}, {"老挝", "LA"}, {"缅甸", "MM"},
+                {"中国", "CN"}};
+        for (String[] pair : known) {
+            if (name.contains(pair[0])) return pair[1];
+        }
+        return "";
+    }
+
+    private int badgeColor(String code) {
+        int[] palette = {
+                Color.rgb(220, 38, 38), Color.rgb(37, 99, 235), Color.rgb(22, 163, 74),
+                Color.rgb(217, 119, 6), Color.rgb(124, 58, 237), Color.rgb(8, 145, 178),
+                Color.rgb(219, 39, 119), Color.rgb(65, 84, 241)};
+        if (code == null || code.isEmpty()) return Color.rgb(107, 114, 128);
+        return palette[Math.abs(code.hashCode()) % palette.length];
+    }
+
 
     private void deleteSource(String id) {
         JSONArray sources = loadSources();
@@ -1024,20 +1118,27 @@ public class MainActivity extends Activity {
         configSummary.setText(sb.toString());
 
         String selectedTag = prefs.getString("selectedTag", "");
-        RadioButton auto = new RadioButton(this);
         boolean autoSelected = selectedTag.isEmpty();
-        auto.setText((autoSelected ? "✓ " : "") + "自动选最快");
-        auto.setChecked(autoSelected);
-        styleSelected(auto, autoSelected);
+        LinearLayout auto = new LinearLayout(this);
+        auto.setOrientation(LinearLayout.HORIZONTAL);
+        auto.setGravity(Gravity.CENTER_VERTICAL);
+        auto.setPadding(dp(6), dp(10), dp(10), dp(10));
+        auto.setBackgroundColor(autoSelected ? Color.rgb(219, 234, 254) : Color.WHITE);
+        TextView autoDot = label(autoSelected ? "●" : "", 11);
+        autoDot.setPadding(0, 0, 0, 0);
+        autoDot.setTextColor(Color.rgb(249, 115, 22));
+        autoDot.setGravity(Gravity.CENTER);
+        auto.addView(autoDot, new LinearLayout.LayoutParams(dp(18),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView autoName = label("自动选最快", 15);
+        autoName.setPadding(dp(24), 0, 0, 0);
+        autoName.setTypeface(Typeface.DEFAULT_BOLD);
+        auto.addView(autoName);
+        auto.setClickable(true);
         auto.setOnClickListener(v -> selectNode("", ""));
         nodeList.addView(auto);
     }
 
-    private void styleSelected(RadioButton rb, boolean selected) {
-        rb.setBackgroundColor(selected ? Color.rgb(219, 234, 254) : Color.WHITE);
-        rb.setTextColor(selected ? Color.rgb(30, 64, 175) : Color.BLACK);
-        rb.setPadding(dp(8), dp(8), dp(8), dp(8));
-    }
 
     private int delayRank(JSONObject n, int index) {
         if (n == null || !n.optBoolean("usable")) return 3;
@@ -1196,7 +1297,7 @@ public class MainActivity extends Activity {
         shareInfo = label("", 14);
         p.addView(shareInfo);
         p.addView(label("关于", 16));
-        p.addView(label("链行 LinkGo（工作名）试用版 0.1.32，未真机验证，"
+        p.addView(label("链行 LinkGo（工作名）试用版 0.1.37，未真机验证，"
                 + "不能给客户使用。内核 sing-box（GPL-3.0），"
                 + "关于与许可证见随包说明。软件不内置节点、不设账号后台。", 13));
         return p;
