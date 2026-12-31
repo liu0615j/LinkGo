@@ -70,6 +70,17 @@
   `8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82`，
   不符即停。源码：https://github.com/zxing/zxing 。
 
+## go-webview2（Windows 独立窗口）
+
+- 项目：[jchv/go-webview2](https://github.com/jchv/go-webview2)，
+  锁定版本 `v0.0.0-20260205173254-56598839c808`，许可证 **MIT**。
+- 使用方式：Windows 版用系统 Microsoft WebView2 Runtime 在自己的
+  独立窗口里显示面板，不打开 Edge 浏览器；WebView2 Runtime 是
+  Windows 系统组件，不随包分发。依赖的
+  [jchv/go-winloader](https://github.com/jchv/go-winloader)
+  （`v0.0.0-20250406163304-c1995be93bd1`，MIT）与
+  golang.org/x/sys（BSD-3-Clause）一并静态编入 Windows 版。
+
 ## 本项目自有代码
 
 - 导入解析、配置生成、应用核心与面板为本项目自有代码。

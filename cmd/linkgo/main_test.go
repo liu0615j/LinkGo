@@ -27,11 +27,11 @@ func TestProbeExistingPanel(t *testing.T) {
 	// 像链行 LinkGo 的状态接口。
 	ours := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"state":"disconnected","engine":{"pinnedVersion":"1.14.9"}}`))
+		_, _ = w.Write([]byte(`{"state":"disconnected","version":"0.1.23","engine":{"pinnedVersion":"1.14.9"}}`))
 	}))
 	defer ours.Close()
-	if !probeExistingPanel(ours.URL) {
-		t.Fatal("应认出已在运行的链行 LinkGo")
+	if v, ok := probeExistingPanel(ours.URL); !ok || v != "0.1.23" {
+		t.Fatalf("应认出已在运行的链行 LinkGo 0.1.23, got %q %v", v, ok)
 	}
 
 	// 别的程序占着端口：不是我们的状态结构。
@@ -39,7 +39,7 @@ func TestProbeExistingPanel(t *testing.T) {
 		_, _ = w.Write([]byte(`{"hello":"world"}`))
 	}))
 	defer other.Close()
-	if probeExistingPanel(other.URL) {
+	if _, ok := probeExistingPanel(other.URL); ok {
 		t.Fatal("别的程序不应被认成链行 LinkGo")
 	}
 
@@ -47,7 +47,47 @@ func TestProbeExistingPanel(t *testing.T) {
 	closed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	closedURL := closed.URL
 	closed.Close()
-	if probeExistingPanel(closedURL) {
+	if _, ok := probeExistingPanel(closedURL); ok {
 		t.Fatal("无人监听不应认成已有实例")
+	}
+}
+
+func TestCompareVersion(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"0.1.23", "0.1.24", -1},
+		{"0.1.24", "0.1.24", 0},
+		{"0.1.25", "0.1.24", 1},
+		{"", "0.1.24", -1},
+		{"1.0", "0.9.9", 1},
+	}
+	for _, c := range cases {
+		if got := compareVersion(c.a, c.b); got != c.want {
+			t.Fatalf("compareVersion(%q,%q)=%d want %d", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+func TestRequestShowExistingPanel(t *testing.T) {
+	shown := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/window/show" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		shown = true
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	if !requestShowExistingPanel(srv.URL) || !shown {
+		t.Fatal("应 POST /api/window/show 唤回独立窗口")
+	}
+	// 旧版没有这个接口（404）时返回 false，走接管询问，不假装已唤回。
+	old := httptest.NewServer(http.NotFoundHandler())
+	defer old.Close()
+	if requestShowExistingPanel(old.URL) {
+		t.Fatal("旧版无唤回接口时应返回 false")
 	}
 }

@@ -4,17 +4,19 @@
 // 双击试用形态（Windows 单文件试用版，未经 Windows 真机验证）：
 //   - 单文件版把官方 sing-box 引擎内嵌在程序里，第一次打开自动释放
 //     到数据目录并校验哈希，不用解压、不用把几个文件放一起。
-//   - 双击 LinkGo.exe 启动后自动用默认浏览器打开面板
-//     http://127.0.0.1:18767（--no-open 可关）。Windows 版是 GUI
+//   - 双击 LinkGo.exe 启动后自动打开自己的独立窗口显示面板
+//     （Windows WebView2，不打开 Edge，没有地址栏/搜索框；
+//     --no-open 可只后台运行，--browser 仅排查时改用浏览器）。Windows 版是 GUI
 //     子系统（-H windowsgui），不再弹黑色控制台窗口挡着；启动信息与
 //     报错写数据目录 linkgo-run.log，启动失败弹窗提示，不静默死。
-//   - 退出路径：面板「设置」里点「退出程序」（先恢复系统代理再停
-//     引擎）。只关浏览器标签不会退出，程序在后台运行；重复双击只会
-//     打开已在运行的那个面板。从终端跑时 Ctrl+C 仍可退出。
+//   - 退出路径：面板「设置」里点「退出程序」，或关独立窗口时选「是」
+//     （先恢复系统代理再停引擎）。关窗口选「否」只隐藏窗口、后台继续
+//     连接；重复双击唤回窗口。从终端跑时 Ctrl+C 仍可退出。
 //   - 实在没机会清理的死法（任务管理器结束任务、崩溃、断电）靠
 //     appcore 的启动残留恢复：下次打开程序会自动把系统代理恢复原值。
-//   - 面板端口已被本程序占用时（重复双击），不报错退出，而是直接
-//     打开已在运行的那个面板；被别的程序占用才报错并停住窗口说明。
+//   - 面板端口已被本程序占用时（重复双击），同版直接唤回独立窗口；
+//     旧版占着时先弹窗问清，同意才退出旧版并打开新版（数据目录不变，
+//     节点和设置保留）。被别的程序占用才报错说明。
 //
 // 面板内嵌方式：go:embed 只能嵌本目录及子目录文件，不能跨目录引用
 // ../../ui/panel.html，所以 ui/panel.html 是源文件，本目录 panel.html
@@ -87,7 +89,8 @@ func runMain() {
 	dataDir := flag.String("data-dir", "", "数据目录（默认：Windows %LOCALAPPDATA%\\LinkGo，其余用户配置目录/linkgo）")
 	singboxPath := flag.String("singbox", "", "sing-box 二进制路径（默认按 LINKGO_SINGBOX_PATH/数据目录/程序旁/PATH 查找）")
 	noRuleSets := flag.Bool("no-rulesets", false, "关闭规则集（离线验证用；规则模式降级为私有网段直连、其余代理）")
-	noOpen := flag.Bool("no-open", false, "启动后不自动打开浏览器面板")
+	noOpen := flag.Bool("no-open", false, "启动后不打开独立窗口，只在后台运行")
+	browserMode := flag.Bool("browser", false, "改用系统浏览器打开面板（仅排查独立窗口问题时用）")
 	noPause := flag.Bool("no-pause", false, "启动失败时不停住控制台窗口等回车（仅从终端跑时有用；双击 GUI 版改弹窗提示）")
 	showVersion := flag.Bool("version", false, "显示版本号后退出")
 	flag.Parse()
@@ -144,23 +147,39 @@ func runMain() {
 	panelURL := "http://" + addr
 
 	// 先占面板端口再建核心：重复双击时第二个实例在这里就发现已有实例，
-	// 直接打开它的面板退出，不会去动系统代理残留检查、更不会抢引擎。
+	// 同版唤回独立窗口；旧版占着时先问清，同意才退出旧版接管，
+	// 不会去动系统代理残留检查、更不会抢引擎。数据目录始终不变。
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		if probeExistingPanel(panelURL) {
-			fmt.Printf("链行 LinkGo 已经在运行了，面板在这里：%s\n", panelURL)
-			if !*noOpen {
-				if oerr := openBrowser(panelURL); oerr != nil {
-					fmt.Printf("没能自动打开浏览器，请手动打开上面的地址。\n")
-					if !hasConsoleWindow() {
-						showMessageBox("链行 LinkGo 已经在运行了",
-							"没能自动打开浏览器，请手动打开面板：\n"+panelURL, false)
-					}
-				}
+		oldVersion, ours := probeExistingPanel(panelURL)
+		if !ours {
+			fatal("面板端口 %s 被别的程序占用或无法监听：%v\n请先关掉占用这个端口的程序，再重新打开链行 LinkGo。", addr, err)
+		}
+		if *noOpen {
+			fmt.Printf("链行 LinkGo %s 已经在运行了。\n", oldVersion)
+			return
+		}
+		if *browserMode {
+			if oerr := openBrowser(panelURL); oerr != nil {
+				fatal("没能自动打开浏览器，请手动打开面板：%s", panelURL)
 			}
 			return
 		}
-		fatal("面板端口 %s 被别的程序占用或无法监听：%v\n请先关掉占用这个端口的程序，再重新打开链行 LinkGo。", addr, err)
+		older := compareVersion(oldVersion, appcore.AppVersion) < 0
+		if !older && requestShowExistingPanel(panelURL) {
+			return
+		}
+		// 旧版没有独立窗口，或同版是 --no-open 后台实例：问清后接管。
+		if !confirmRestartExisting(oldVersion, older) {
+			return
+		}
+		if !requestQuitExistingPanel(panelURL) || !waitPanelPortFree(addr, 10*time.Second) {
+			fatal("旧版链行 LinkGo 没能自动退出。\n请先在旧版面板「设置」里点「退出程序」，再重新双击新版。原来的订阅、节点和设置不会丢。")
+		}
+		ln, err = net.Listen("tcp", addr)
+		if err != nil {
+			fatal("旧版已退出，但面板端口 %s 仍无法监听：%v\n请稍等几秒再重新打开链行 LinkGo。", addr, err)
+		}
 	}
 
 	runLog("启动 链行 LinkGo " + appcore.AppVersion)
@@ -175,9 +194,11 @@ func runMain() {
 
 	var core *appcore.Core
 	var server *http.Server
+	var win panelWindow
 	var shutdownOnce sync.Once
 	var quitRequested atomic.Bool
-	// shutdown 是所有退出路径的统一清理：恢复系统代理、停引擎、关服务。
+	// shutdown 是所有退出路径的统一清理：恢复系统代理、停引擎、关服务、
+	// 关独立窗口。面板退出、关窗口选「是」、信号退出都走这里。
 	shutdown := func() {
 		shutdownOnce.Do(func() {
 			if core != nil {
@@ -185,6 +206,9 @@ func runMain() {
 			}
 			if server != nil {
 				_ = server.Close()
+			}
+			if win != nil {
+				win.Terminate()
 			}
 		})
 	}
@@ -217,8 +241,27 @@ func runMain() {
 		fatal("启动失败：%v", err)
 	}
 
+	// 面板接口外加一个本机唤回窗口接口：重复双击时第二个实例
+	// POST /api/window/show，已运行实例把隐藏的独立窗口唤回来。
+	panelHandler := core.Handler(panelHTML)
 	server = &http.Server{
-		Handler:           core.Handler(panelHTML),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/window/show" {
+				if r.Method != http.MethodPost {
+					http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+					return
+				}
+				if win == nil {
+					http.Error(w, "独立窗口没有打开", http.StatusConflict)
+					return
+				}
+				win.Show()
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				_, _ = w.Write([]byte(`{"ok":true}`))
+				return
+			}
+			panelHandler.ServeHTTP(w, r)
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -234,8 +277,8 @@ func runMain() {
 		// 如启动时自动恢复了残留系统代理，控制台也明示。
 		fmt.Println(st.Note)
 	}
-	fmt.Println("退出：在面板「设置」里点「退出程序」（会恢复系统代理、停止引擎）。")
-	fmt.Println("注意：只关浏览器标签不会退出程序，程序在后台运行；重复双击只打开面板。")
+	fmt.Println("退出：在面板「设置」里点「退出程序」，或关独立窗口时选「是」（会恢复系统代理、停止引擎）。")
+	fmt.Println("注意：关独立窗口选「否」只隐藏窗口、后台继续连接；重复双击唤回窗口。")
 
 	// Ctrl+C / SIGTERM / 关终端（SIGHUP）退出清理。
 	sigCh := make(chan os.Signal, 2)
@@ -253,23 +296,48 @@ func runMain() {
 		os.Exit(0)
 	})
 
-	if !*noOpen {
-		go func() {
-			if oerr := openBrowser(panelURL); oerr != nil {
-				fmt.Printf("没能自动打开浏览器，请手动打开 %s\n", panelURL)
-			}
-		}()
-	}
-
 	// 自动连接开着且已导入节点时，启动后自动连接（设置页开关）。
 	go core.AutoConnectOnStartup()
 
-	if err := server.Serve(ln); err != nil && err != http.ErrServerClosed {
-		fmt.Fprintln(os.Stderr, "服务退出：", err)
-		runLog("服务意外退出：" + err.Error())
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- server.Serve(ln) }()
+
+	if !*noOpen && !*browserMode && nativePanelSupported() {
+		var werr error
+		win, werr = newPanelWindow(panelURL, dir, func() {
+			quitRequested.Store(true)
+			runLog("独立窗口退出程序")
+			shutdown()
+		})
+		if werr != nil {
+			// 不回退 Edge：用户明确不要浏览器打开。干净退出并说清原因，
+			// 数据目录和节点设置原样保留。
+			shutdown()
+			<-serveErr
+			fatal("独立窗口打不开：%v。\n原来的订阅、节点和设置都保留，没有改动。", werr)
+		}
+		if rerr := win.Run(); rerr != nil {
+			shutdown()
+			<-serveErr
+			fatal("独立窗口打不开：%v。\n原来的订阅、节点和设置都保留，没有改动。", rerr)
+		}
+		// 窗口消息循环结束（退出/被关）：确保核心已清理。
 		shutdown()
-		pauseBeforeExit(*noPause)
-		os.Exit(1)
+	} else {
+		if !*noOpen {
+			go func() {
+				if oerr := openBrowser(panelURL); oerr != nil {
+					fmt.Printf("没能自动打开浏览器，请手动打开 %s\n", panelURL)
+				}
+			}()
+		}
+		if err := <-serveErr; err != nil && err != http.ErrServerClosed {
+			fmt.Fprintln(os.Stderr, "服务退出：", err)
+			runLog("服务意外退出：" + err.Error())
+			shutdown()
+			pauseBeforeExit(*noPause)
+			os.Exit(1)
+		}
 	}
 	shutdown()
 	runLog("已退出")
@@ -284,31 +352,122 @@ func runMain() {
 	}
 }
 
-// probeExistingPanel 判断面板端口上是否已经有一个链行 LinkGo 在运行
-// （重复双击时打开已有面板，而不是报端口占用）。
-func probeExistingPanel(panelURL string) bool {
+// probeExistingPanel 判断面板端口上是否已经有一个链行 LinkGo 在运行，
+// 并返回它的版本号（重复双击时决定唤回窗口还是接管旧版）。
+func probeExistingPanel(panelURL string) (string, bool) {
 	client := &http.Client{Timeout: 800 * time.Millisecond}
 	resp, err := client.Get(panelURL + "/api/status")
 	if err != nil {
-		return false
+		return "", false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return false
+		return "", false
 	}
 	var st struct {
-		State  string `json:"state"`
-		Engine struct {
+		State   string `json:"state"`
+		Version string `json:"version"`
+		Engine  struct {
 			PinnedVersion string `json:"pinnedVersion"`
 		} `json:"engine"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
-		return false
+		return "", false
 	}
 	switch st.State {
 	case appcore.StateDisconnected, appcore.StateConnecting,
 		appcore.StateConnected, appcore.StateFailed:
-		return st.Engine.PinnedVersion != ""
+		if st.Engine.PinnedVersion != "" {
+			return st.Version, true
+		}
+	}
+	return "", false
+}
+
+// compareVersion 比较 0.1.23 这类点分数字版本，返回 -1/0/1。
+// 解析不了的段按 0 算；空版本视为最旧（旧到没报版本号时也走接管询问）。
+func compareVersion(a, b string) int {
+	parse := func(v string) []int {
+		parts := []int{}
+		for _, seg := range splitVersion(v) {
+			n := 0
+			for _, ch := range seg {
+				if ch < '0' || ch > '9' {
+					break
+				}
+				n = n*10 + int(ch-'0')
+			}
+			parts = append(parts, n)
+		}
+		return parts
+	}
+	pa, pb := parse(a), parse(b)
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		var x, y int
+		if i < len(pa) {
+			x = pa[i]
+		}
+		if i < len(pb) {
+			y = pb[i]
+		}
+		if x != y {
+			if x < y {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+func splitVersion(v string) []string {
+	if v == "" {
+		return nil
+	}
+	parts := []string{}
+	start := 0
+	for i := 0; i < len(v); i++ {
+		if v[i] == '.' {
+			parts = append(parts, v[start:i])
+			start = i + 1
+		}
+	}
+	return append(parts, v[start:])
+}
+
+// requestShowExistingPanel 让已运行实例唤回独立窗口。
+func requestShowExistingPanel(panelURL string) bool {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Post(panelURL+"/api/window/show", "application/json", nil)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode == http.StatusOK
+}
+
+// requestQuitExistingPanel 让旧实例走它自己的退出清理
+// （恢复系统代理、停引擎），不强杀进程。
+func requestQuitExistingPanel(panelURL string) bool {
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Post(panelURL+"/api/quit", "application/json", nil)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return resp.StatusCode == http.StatusOK
+}
+
+// waitPanelPortFree 等旧实例退出、面板端口空出来。
+func waitPanelPortFree(addr string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			_ = ln.Close()
+			return true
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 	return false
 }

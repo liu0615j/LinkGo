@@ -14,7 +14,7 @@
   button, input { font: inherit; color: inherit; }
   button { cursor: pointer; background: none; border: none; }
 
-  .app { display: flex; flex-direction: column; height: 100dvh; width: 100%; }
+  .app { display: flex; flex-direction: column; height: 100%; height: 100dvh; width: 100%; }
 
   /* 顶部标题栏（静态，不滚动） */
   header {
@@ -213,6 +213,60 @@
   .err-text { color:#b3261e; }
   .delay { font-size: 13px; font-weight: 700; color: #999; min-width: 52px; text-align: right; }
   .delay.fast { color: #1a9e4b; } .delay.mid { color: #d98a00; } .delay.slow { color: #c0392b; }
+
+  /* 小窗口：内容跟着窗口缩放，底部四标签始终完整显示、不被挡住 */
+  @media (max-width: 720px) {
+    header { padding: 10px 14px; gap: 9px; }
+    header .badge { display: none; }
+    .page { padding: 14px 12px 22px; }
+    .card { padding: 14px; }
+    .connect-card { padding: 18px 12px; }
+    .power { width: 104px; height: 104px; }
+    .power svg { width: 42px; height: 42px; }
+    .switch { min-width: 118px; height: 40px; padding: 0 12px; }
+    .btn-row .btn { min-width: 110px; }
+    .ctx-menu { max-width: calc(100vw - 16px); }
+    nav.tabbar button { padding: 7px 0 6px; font-size: 12px; }
+    nav.tabbar button svg { width: 21px; height: 21px; }
+  }
+  @media (max-height: 560px) {
+    header { padding: 8px 14px; }
+    .logo { width: 32px; height: 32px; font-size: 16px; }
+    .connect-card { padding: 14px 12px; }
+    .power { width: 88px; height: 88px; margin-bottom: 8px; }
+    .power svg { width: 36px; height: 36px; }
+    nav.tabbar button { padding: 5px 0 4px; gap: 0; }
+    nav.tabbar button svg { width: 19px; height: 19px; }
+  }
+
+  /* 窄窗口防溢出：当前节点长文字换行、三个模式按钮和底部四标签
+     完整显示、不裁两边、不出横向滚动条 */
+  html, body { max-width: 100%; }
+  .grid, .stats { grid-template-columns: minmax(0, 1fr); }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .current-node { max-width: 100%; word-break: break-word; overflow-wrap: anywhere; }
+  .segmented { width: 100%; }
+  .segmented button { min-width: 0; white-space: nowrap; }
+  nav.tabbar { width: 100%; }
+  nav.tabbar button { min-width: 0; }
+  @media (min-width: 900px) {
+    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+
+  /* 更窄窗口（460 宽）：内边距和按钮跟着收紧，仍完整显示不裁边 */
+  @media (max-width: 520px) {
+    header { padding: 9px 12px; }
+    header h1 { font-size: 17px; }
+    .page { padding: 12px 10px 20px; }
+    .card { padding: 12px; }
+    .connect-card { padding: 16px 10px; }
+    .switch { min-width: 104px; }
+    .btn-row .btn { min-width: 96px; }
+    .segmented button { padding: 8px 2px; font-size: 14px; }
+    nav.tabbar button { font-size: 11px; }
+    .input-row .btn { padding: 0 12px; }
+  }
 </style>
 </head>
 <body>
@@ -221,7 +275,7 @@
     <div class="logo" aria-hidden="true">链</div>
     <div>
       <h1>链行 LinkGo</h1>
-      <div class="sub">试用版 0.1.23</div>
+      <div class="sub">试用版 0.1.28</div>
     </div>
     <span class="badge">试用版 · 不内置节点</span>
   </header>
@@ -408,7 +462,7 @@
         <div class="card span2">
           <h3>关于</h3>
           <div class="kv"><span class="k">软件名</span><span class="v">链行 LinkGo（工作名，可改）</span></div>
-          <div class="kv"><span class="k">版本</span><span class="v" id="aboutVersion">0.1.23 试用版</span></div>
+          <div class="kv"><span class="k">版本</span><span class="v" id="aboutVersion">0.1.28 试用版</span></div>
           <div class="kv"><span class="k">验证状态</span><span class="v">未经 Windows 真机验证，试用中发现问题请反馈现象</span></div>
           <div class="kv"><span class="k">节点说明</span><span class="v">本软件不内置任何节点，节点由用户自己导入</span></div>
           <div class="kv"><span class="k">引擎</span><span class="v" id="aboutEngine">—</span></div>
@@ -418,11 +472,11 @@
 
         <div class="card span2">
           <h3>退出程序</h3>
-          <p class="hint">退出会先断开连接、恢复系统代理、停止引擎，再关闭程序。只关浏览器标签不会退出程序，程序在后台运行；重复双击程序只会打开这个面板。</p>
+          <p class="hint">退出会先断开连接、恢复系统代理、停止引擎，再关闭程序。关独立窗口时会问：选「是」退出，选「否」隐藏窗口、后台继续连接，重复双击程序即可唤回窗口。</p>
           <button class="btn block" id="quitBtn" style="margin-top:14px;">退出程序</button>
         </div>
       </div>
-      <p class="footnote">链行 LinkGo · 试用版 0.1.23</p>
+      <p class="footnote">链行 LinkGo · 试用版 0.1.28</p>
     </section>
   </main>
 
