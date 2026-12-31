@@ -60,3 +60,43 @@ func TestPanelSourceGroups(t *testing.T) {
 		}
 	}
 }
+
+// 长错误提示不能再用 999px 圆角撑成大黑圆圈遮住页面。
+func TestPanelLongToastIsReadableRectangle(t *testing.T) {
+	for _, want := range []string{
+		"border-radius: 14px",
+		"max-width: min(88vw, 560px)",
+		"max-height: 42vh",
+		"overflow-y: auto",
+		"length > 42 ? 9000 : 3000",
+	} {
+		if !bytes.Contains(panelHTML, []byte(want)) {
+			t.Fatalf("panel.html 缺少长提示样式 %q", want)
+		}
+	}
+	start := bytes.Index(panelHTML, []byte("#toast {"))
+	end := -1
+	if start >= 0 {
+		end = bytes.Index(panelHTML[start:], []byte("#toast.show"))
+	}
+	if start < 0 || end < 0 || bytes.Contains(panelHTML[start:start+end], []byte("999px")) {
+		t.Fatal("panel.html 的 #toast 仍有会把长提示撑成圆圈的 999px 圆角")
+	}
+}
+
+// 导入/更新订阅的面板等待时间必须比后端抓取总超时（一分钟）长，
+// 还要留连接中导入后重新连接的时间。默认 30 秒会先掐断请求，
+// 第二条订阅还没抓完就报超时（2026-12-31 真机回报）。
+func TestPanelImportWaitsLongEnough(t *testing.T) {
+	for _, want := range []string{
+		"act('/api/import', { url: v }, '导入完成', false, 90000)",
+		"act('/api/update-source', { id: id }, '订阅已更新', false, 90000)",
+		"act('/api/update-source', { id: el.dataset.refreshSource }, '订阅已更新', false, 90000)",
+		"正在导入…",
+		"连接中也能导入第二条",
+	} {
+		if !bytes.Contains(panelHTML, []byte(want)) {
+			t.Fatalf("panel.html 缺少导入等待设置 %q", want)
+		}
+	}
+}

@@ -3,12 +3,13 @@ package configimport
 import (
 	"context"
 	"encoding/base64"
-	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 全部假数据：本地 httptest 服务器 + 假系统代理/假环境变量，
@@ -181,7 +182,8 @@ func TestFetchNoProxyMatchStaysDirect(t *testing.T) {
 func TestFetchErrorDoesNotLeakSubscriptionURL(t *testing.T) {
 	// 死代理 + 直连也失败（假域名）：报错绝不带完整链接/token。
 	fetcher := &Fetcher{
-		getenv: noEnv,
+		getenv:  noEnv,
+		Timeout: 2 * time.Second,
 		systemProxy: func() systemProxyState {
 			return systemProxyState{enabled: true, server: "127.0.0.1:1"}
 		},
@@ -197,14 +199,214 @@ func TestFetchErrorDoesNotLeakSubscriptionURL(t *testing.T) {
 	}
 }
 
-func TestIsConnectionLayerError(t *testing.T) {
-	if isConnectionLayerError(nil) {
-		t.Error("nil 不应算连接层错误")
+// 选路顺序回归：连接后系统代理指向链行自己时，自己永远排最后。
+// 2026-12-31 真机「只能导入一个链接，再导提示超时」就是先经
+// 自己出去、节点到不了订阅服务器卡死的。
+func TestFetchRoutesOrder(t *testing.T) {
+	target, _ := url.Parse("https://sub.example.com/fake")
+	routeStrings := func(routes []fetchRoute) string {
+		parts := make([]string, 0, len(routes))
+		for _, r := range routes {
+			if r.proxy == nil {
+				parts = append(parts, "direct")
+			} else {
+				parts = append(parts, r.proxy.String())
+			}
+		}
+		return strings.Join(parts, " -> ")
 	}
-	if isConnectionLayerError(fmt.Errorf("普通错误")) {
-		t.Error("普通错误不应算连接层错误")
+	sys := func(server string) func() systemProxyState {
+		return func() systemProxyState {
+			if server == "" {
+				return systemProxyState{}
+			}
+			return systemProxyState{enabled: true, server: server}
+		}
 	}
-	if !isConnectionLayerError(fmt.Errorf("proxyconnect tcp: dial tcp 127.0.0.1:1: connect: refused")) {
-		t.Error("proxyconnect 错误应算连接层错误")
+	cases := []struct {
+		name    string
+		fetcher *Fetcher
+		want    string
+	}{
+		{
+			"已连接有原代理",
+			&Fetcher{getenv: noEnv, systemProxy: sys("127.0.0.1:18080"),
+				SelfProxyAddr: "127.0.0.1:18080", SelfProxyRunning: true,
+				OriginalProxyServer: "127.0.0.1:7890"},
+			"http://127.0.0.1:7890 -> direct -> http://127.0.0.1:18080",
+		},
+		{
+			"已连接无原代理",
+			&Fetcher{getenv: noEnv, systemProxy: sys("127.0.0.1:18080"),
+				SelfProxyAddr: "127.0.0.1:18080", SelfProxyRunning: true},
+			"direct -> http://127.0.0.1:18080",
+		},
+		{
+			"外部代理且自己在运行",
+			&Fetcher{getenv: noEnv, systemProxy: sys("127.0.0.1:7890"),
+				SelfProxyAddr: "127.0.0.1:18080", SelfProxyRunning: true},
+			"http://127.0.0.1:7890 -> direct -> http://127.0.0.1:18080",
+		},
+		{
+			"无代理且自己在运行",
+			&Fetcher{getenv: noEnv, systemProxy: sys(""),
+				SelfProxyAddr: "127.0.0.1:18080", SelfProxyRunning: true},
+			"direct -> http://127.0.0.1:18080",
+		},
+		{
+			"无代理且自己没运行不加自己",
+			&Fetcher{getenv: noEnv, systemProxy: sys(""),
+				SelfProxyAddr: "127.0.0.1:18080"},
+			"direct",
+		},
+		{
+			"环境变量指向自己也排最后",
+			&Fetcher{
+				getenv: func(name string) string {
+					if name == "HTTPS_PROXY" {
+						return "http://localhost:18080"
+					}
+					return ""
+				},
+				systemProxy:         sys("127.0.0.1:7891"),
+				SelfProxyAddr:       "127.0.0.1:18080",
+				SelfProxyRunning:    true,
+				OriginalProxyServer: "127.0.0.1:7890",
+			},
+			"http://127.0.0.1:7890 -> direct -> http://localhost:18080",
+		},
+	}
+	for _, c := range cases {
+		if got := routeStrings(c.fetcher.fetchRoutes(target)); got != c.want {
+			t.Errorf("%s: 选路 = %s，期望 %s", c.name, got, c.want)
+		}
+	}
+}
+
+// 已连接导入第二条：先走连接前的原代理，自己那条路根本不碰。
+func TestFetchSecondSubscriptionUsesOriginalProxyNotSelf(t *testing.T) {
+	var originalSeen, selfSeen []string
+	original := fakeHTTPProxy(t, &originalSeen)
+	self := fakeHTTPProxy(t, &selfSeen)
+	fetcher := &Fetcher{
+		getenv:              noEnv,
+		SelfProxyAddr:       proxyAddr(self),
+		SelfProxyRunning:    true,
+		OriginalProxyServer: proxyAddr(original),
+		systemProxy: func() systemProxyState {
+			return systemProxyState{enabled: true, server: proxyAddr(self)}
+		},
+	}
+	profile, err := fetcher.FetchSubscription(context.Background(),
+		"http://sub.example.com/second?token=fake-token")
+	if err != nil {
+		t.Fatalf("第二条订阅应经原代理导入成功: %v", err)
+	}
+	if len(profile.Nodes) != 1 {
+		t.Errorf("应解析出 1 个假节点: %+v", profile.Nodes)
+	}
+	if len(originalSeen) != 1 {
+		t.Errorf("原代理应收到请求: %v", originalSeen)
+	}
+	if len(selfSeen) != 0 {
+		t.Errorf("不该先经链行自己抓订阅: %v", selfSeen)
+	}
+}
+
+// 第一条路卡住不回话：到它那份时间就换直连，不吃光总超时。
+func TestFetchHangingProxyFallsBackToDirect(t *testing.T) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer proxy.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(fakeSubscriptionBody()))
+	}))
+	defer origin.Close()
+
+	fetcher := &Fetcher{
+		getenv:  noEnv,
+		Timeout: 900 * time.Millisecond,
+		systemProxy: func() systemProxyState {
+			return systemProxyState{enabled: true, server: proxyAddr(proxy)}
+		},
+	}
+	start := time.Now()
+	profile, err := fetcher.FetchSubscription(context.Background(), origin.URL+"/fake")
+	if err != nil {
+		t.Fatalf("代理卡住时应换直连成功: %v", err)
+	}
+	if len(profile.Nodes) != 1 {
+		t.Errorf("应解析出 1 个假节点: %+v", profile.Nodes)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("换路太慢，用了 %s", elapsed)
+	}
+}
+
+// 代理返回 502 或拦截页坏内容：换直连能拿到真订阅。
+func TestFetchProxyBadResponseFallsBackToDirect(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+	}{
+		{"502", func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+		}},
+		{"坏内容", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("<html>blocked</html>"))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy := httptest.NewServer(tc.handler)
+			defer proxy.Close()
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(fakeSubscriptionBody()))
+			}))
+			defer origin.Close()
+			fetcher := &Fetcher{
+				getenv: noEnv,
+				systemProxy: func() systemProxyState {
+					return systemProxyState{enabled: true, server: proxyAddr(proxy)}
+				},
+			}
+			profile, err := fetcher.FetchSubscription(context.Background(), origin.URL+"/fake")
+			if err != nil {
+				t.Fatalf("代理%s时应换直连成功: %v", tc.name, err)
+			}
+			if len(profile.Nodes) != 1 {
+				t.Errorf("应解析出 1 个假节点: %+v", profile.Nodes)
+			}
+		})
+	}
+}
+
+// 404 是链接本身的问题：不换路反复请求同一条链接。
+func TestFetch404DoesNotRetryOtherRoutes(t *testing.T) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer proxy.Close()
+	originHits := 0
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		originHits++
+		_, _ = w.Write([]byte(fakeSubscriptionBody()))
+	}))
+	defer origin.Close()
+	fetcher := &Fetcher{
+		getenv: noEnv,
+		systemProxy: func() systemProxyState {
+			return systemProxyState{enabled: true, server: proxyAddr(proxy)}
+		},
+	}
+	_, err := fetcher.FetchSubscription(context.Background(), origin.URL+"/fake")
+	if err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("应报 404，得到 %v", err)
+	}
+	if originHits != 0 {
+		t.Errorf("404 不该再直连重试，origin 被请求 %d 次", originHits)
 	}
 }

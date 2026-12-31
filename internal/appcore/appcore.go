@@ -37,14 +37,15 @@ const (
 	DefaultPanelPort = 18767
 )
 
-// AppVersion 是本程序版本号。0.1.9 为 Windows 单文件试用版（引擎与
-// 规则集内嵌，免解压、首次连接不联网下载规则集；订阅抓取跟随
-// Windows 系统代理）：工作名「链行 LinkGo」，未经 Windows 真机
-// 验证，面板「关于」明示。
-const AppVersion = "0.1.21"
+// AppVersion 是本程序版本号。Windows 单文件试用版（引擎与
+// 规则集内嵌，免解压、首次连接不联网下载规则集）：工作名
+// 「链行 LinkGo」，面板「关于」明示试用状态。
+// 0.1.22 修连接后导入第二条订阅超时；0.1.23 再兼容
+// edgetunnel 等现成订阅项目的返回格式，并修长错误提示遮屏。
+const AppVersion = "0.1.23"
 
 // AppVersionNote 是面板明示的版本说明，不假装已真机验证。
-const AppVersionNote = "试用版（无黑色窗口、双击只开面板，未经 Windows 真机验证）"
+const AppVersionNote = "试用版（第二条订阅导入兼容现成订阅项目，未经 Windows 真机验证）"
 
 // Options 是 Core 的构造选项。零值可用（数据目录须给，或用 DefaultDataDir）。
 type Options struct {
@@ -353,13 +354,41 @@ func (c *Core) ImportText(name, text string) error {
 	return c.adoptProfile(profile)
 }
 
+// subscriptionFetcher 组装这次导入/更新用的抓取器。
+//
+// 连接后系统代理指向链行自己（127.0.0.1:mixed端口）。这时导入
+// 第二条订阅若先经自己出去，节点到不了订阅服务器就会超时
+// （2026-12-31 真机回报「只能导入一个链接，再导提示超时」）。
+// 所以把自己地址和连接前的原系统代理（proxy-backup.json 里
+// 备份的原值）告诉抓取器：它会先走原路、再直连，自己排最后。
+// 没连接时不把自己加成兜底路，避免订阅链接发给占了同一端口
+// 的别的程序。调用方不持 c.mu。
+func (c *Core) subscriptionFetcher() *configimport.Fetcher {
+	var f configimport.Fetcher
+	if c.opts.Fetcher != nil {
+		f = *c.opts.Fetcher
+	}
+	if f.SelfProxyAddr == "" {
+		f.SelfProxyAddr = c.mixedAddr()
+	}
+	c.mu.Lock()
+	running := c.proxyApplied || c.state == StateConnected || c.state == StateConnecting
+	c.mu.Unlock()
+	if running {
+		f.SelfProxyRunning = true
+	}
+	if f.OriginalProxyServer == "" {
+		if backup, ok := c.loadProxyBackup(); ok &&
+			backup.Original.Enabled && backup.Original.ServerExists {
+			f.OriginalProxyServer = backup.Original.Server
+		}
+	}
+	return &f
+}
+
 // ImportURL 抓取用户填入的订阅 URL 并导入。只访问这一个地址。
 func (c *Core) ImportURL(ctx context.Context, subscriptionURL string) error {
-	fetcher := c.opts.Fetcher
-	if fetcher == nil {
-		fetcher = &configimport.Fetcher{}
-	}
-	profile, err := fetcher.FetchSubscription(ctx, subscriptionURL)
+	profile, err := c.subscriptionFetcher().FetchSubscription(ctx, subscriptionURL)
 	if err != nil {
 		return err
 	}
@@ -418,11 +447,7 @@ func (c *Core) UpdateSource(ctx context.Context, id string) error {
 	if strings.TrimSpace(subURL) == "" {
 		return fmt.Errorf("手动导入的没有订阅链接，不能更新；要换节点请重新粘贴导入")
 	}
-	fetcher := c.opts.Fetcher
-	if fetcher == nil {
-		fetcher = &configimport.Fetcher{}
-	}
-	profile, err := fetcher.FetchSubscription(ctx, subURL)
+	profile, err := c.subscriptionFetcher().FetchSubscription(ctx, subURL)
 	if err != nil {
 		return err
 	}

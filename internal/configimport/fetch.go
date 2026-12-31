@@ -2,7 +2,6 @@ package configimport
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,34 +10,56 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
 const (
-	// DefaultFetchTimeout 是订阅抓取的默认超时。
-	DefaultFetchTimeout = 15 * time.Second
+	// DefaultFetchTimeout 是订阅抓取的总超时。导入第二条订阅时，
+	// 系统代理可能已经指向链行自己，第一条路走不通还要换路重试；
+	// 15 秒太短，慢订阅或一条路卡住就会误报超时。给满一分钟，
+	// 面板导入请求也要等得比这个久（见 panel.html 的 90 秒）。
+	DefaultFetchTimeout = 60 * time.Second
 	// DefaultMaxSubscriptionBytes 是订阅内容大小上限（10 MB）。
 	DefaultMaxSubscriptionBytes = 10 << 20
 	// DefaultUserAgent 是抓取订阅时发送的 UA。
-	// 部分订阅服务会按 UA 返回不同格式；这里表明自己是通用客户端，
-	// 返回 base64 列表或 Clash YAML 都能被 ParseContent 识别。
-	DefaultUserAgent = "LinkGo/0.1"
+	// edgetunnel、CF-Workers-SUB 等现成订阅项目会按 UA 选格式：
+	// 不认识的客户端可能拿到网页或转换后的其它格式，v2rayN 则
+	// 通常返回本地生成的 base64 / 节点链接列表。链行能解析这种
+	// 通用格式，所以明示兼容 v2rayN 的订阅格式；仍保留 LinkGo
+	// 名字，不冒充其它客户端的完整身份。
+	DefaultUserAgent = "LinkGo/0.1 (v2rayN compatible)"
 )
 
 // Fetcher 负责抓取订阅链接。Client 可注入，便于测试或走已有代理。
-// Client 为 nil 时走默认选路：环境变量代理优先，其次 Windows
-// 系统代理（注册表现行值），都没有则直连；经代理连接层失败时
-// 自动回退直连一次（见 sysproxy.go）。
+// Client 为 nil 时走默认多路选路：环境变量代理优先，其次 Windows
+// 系统代理（注册表现行值），再直连；一条路超时、连不上、返回
+// 代理类错误或坏内容时，自动换下一条路重试（见 sysproxy.go）。
+//
+// 连接链行后系统代理会指向链行自己。此时再导入第二条订阅若先
+// 经自己出去，节点到不了订阅服务器就会一直卡到超时——2026-12-31
+// 真机回报「只能导入一个链接，再导提示超时」。所以自己这条路
+// 永远排最后：先走连接前的原系统代理，再直连，最后才经自己。
 type Fetcher struct {
 	// Client 非 nil 时原样使用（调用方自带选路，不再叠加系统代理
-	// 与回退逻辑）；为 nil 时使用默认选路。
+	// 与换路逻辑）；为 nil 时使用默认选路。
 	Client *http.Client
+	// SelfProxyAddr 是链行自己的本地代理地址（如 127.0.0.1:18080）。
+	// 环境变量/系统代理正指向它时，它只作最后一条路，不先走。
+	SelfProxyAddr string
+	// SelfProxyRunning 表示链行引擎正在运行、SelfProxyAddr 真能用。
+	// 系统代理没指向自己时，也把它作最后一条兜底路；没运行时
+	// 不加，避免把订阅链接发给恰好占了同一端口的别的程序。
+	SelfProxyRunning bool
+	// OriginalProxyServer 是连接链行之前 Windows 系统代理的
+	// ProxyServer 原文。当前代理指向链行自己时先走这条原路，
+	// 也就是第一条订阅导入成功时走的那条路。
+	OriginalProxyServer string
 	// systemProxy / getenv 是测试注入点（假系统代理/假环境变量），
 	// 生产为 nil 时读真实注册表/环境变量。
 	systemProxy func() systemProxyState
 	getenv      func(string) string
-	// Timeout 为 0 时使用 DefaultFetchTimeout。
+	// Timeout 为 0 时使用 DefaultFetchTimeout。这是所有路加起来的
+	// 总超时，每条路按权重分一份，一条卡住不会吃光全部时间。
 	Timeout time.Duration
 	// UserAgent 为空时使用 DefaultUserAgent。
 	UserAgent string
@@ -79,39 +100,192 @@ func (f *Fetcher) FetchSubscription(ctx context.Context, subscriptionURL string)
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept", "*/*")
 
-	resp, err := f.doFetch(ctx, req, timeout)
-	if err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return nil, fmt.Errorf("抓取订阅超时（%s 内没响应），请检查网络或链接是否正确", timeout)
-		}
-		var netErr net.Error
-		if isTimeout(err, &netErr) {
-			return nil, fmt.Errorf("抓取订阅超时，请检查网络或链接是否正确")
-		}
-		return nil, fmt.Errorf("抓取订阅失败，请检查网络和链接：%v", unwrapURLError(err))
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("订阅服务器返回了错误状态 %d，链接可能已过期或填错了", resp.StatusCode)
-	}
-
 	maxBytes := f.MaxBytes
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxSubscriptionBytes
 	}
+
+	// 注入 Client 时调用方自带选路，只走这一条，不叠加换路。
+	if f.Client != nil {
+		profile, attemptErr := f.fetchOnce(ctx, req, f.Client, timeout, maxBytes, parsed, subscriptionURL)
+		if attemptErr != nil {
+			return nil, finalFetchError(attemptErr, timeout, false)
+		}
+		return profile, nil
+	}
+
+	routes := f.fetchRoutes(parsed)
+	deadline := time.Now().Add(timeout)
+	remainingWeight := 0
+	for _, route := range routes {
+		remainingWeight += route.weight
+	}
+	var lastErr *fetchAttemptError
+	attempts := 0
+	for i, route := range routes {
+		if ctx.Err() != nil {
+			break
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		// 每条路按权重分剩余时间：原代理/外部代理 3、直连 2、
+		// 链行自己 1。一条路卡住只吃掉自己那份，后面的路还有
+		// 时间；前面的路很快失败时，后面的路自动分到更多。
+		attemptTimeout := remaining
+		if i < len(routes)-1 && remainingWeight > 0 {
+			attemptTimeout = remaining * time.Duration(route.weight) / time.Duration(remainingWeight)
+			if attemptTimeout <= 0 {
+				attemptTimeout = remaining
+			}
+		}
+		remainingWeight -= route.weight
+
+		attemptCtx, attemptCancel := context.WithTimeout(ctx, attemptTimeout)
+		transport := fetchTransport(route.proxy)
+		profile, attemptErr := f.fetchOnce(attemptCtx, req.Clone(attemptCtx),
+			&http.Client{Transport: transport}, attemptTimeout, maxBytes, parsed, subscriptionURL)
+		attemptCancel()
+		transport.CloseIdleConnections()
+		attempts++
+		if attemptErr == nil {
+			return profile, nil
+		}
+		lastErr = attemptErr
+		if !attemptErr.retryable {
+			break
+		}
+	}
+	if lastErr == nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return nil, finalFetchError(&fetchAttemptError{kind: fetchTimeout}, timeout, attempts > 1)
+		}
+		return nil, fmt.Errorf("抓取订阅已取消")
+	}
+	return nil, finalFetchError(lastErr, timeout, attempts > 1)
+}
+
+// fetchAttemptError 是一条路抓取失败的原因。retryable 表示换一条
+// 路可能成功（超时、连不上、代理类状态码、坏内容）；链接本身
+// 的问题（404、内容过大、用户取消）换路也没用，不重试，免得
+// 同一条订阅链接被反复请求。
+type fetchAttemptError struct {
+	kind      string
+	msg       string
+	retryable bool
+}
+
+const (
+	fetchTimeout  = "timeout"
+	fetchCanceled = "canceled"
+	fetchNetwork  = "network"
+	fetchStatus   = "status"
+	fetchBody     = "body"
+	fetchParse    = "parse"
+	fetchTooLarge = "too-large"
+)
+
+func (e *fetchAttemptError) Error() string { return e.msg }
+
+// finalFetchError 把最后一条路的失败变成给用户看的话。超时按
+// 总超时说，不拿单条路那份时间吓人；真换过路就明说换过，并给
+// 一条手动退路（先断开链行再导入），不让用户对着超时干等。
+func finalFetchError(err *fetchAttemptError, timeout time.Duration, retried bool) error {
+	if err.kind == fetchCanceled {
+		return fmt.Errorf("抓取订阅已取消")
+	}
+	if err.kind == fetchTimeout {
+		msg := fmt.Sprintf("抓取订阅超时（%s 内没通），请检查网络或链接是否正确", timeout)
+		if retried {
+			msg += "；已自动换路重试，可以先断开链行再导入一次"
+		}
+		return fmt.Errorf("%s", msg)
+	}
+	if retried {
+		if err.kind == fetchParse {
+			return fmt.Errorf("%s（已自动换路重试）", err.msg)
+		}
+		return fmt.Errorf("%s（已自动换路重试，还是没通；可以先断开链行再导入一次）", err.msg)
+	}
+	return err
+}
+
+// fetchOnce 用一条路抓一次：请求、读完内容、解析都在这条路的
+// 时间内完成。只拿到响应头、内容下到一半卡住也算这条路失败，
+// 换下一条路重下（订阅是 GET，重下安全）。
+func (f *Fetcher) fetchOnce(ctx context.Context, req *http.Request, client *http.Client,
+	attemptTimeout time.Duration, maxBytes int64, parsed *url.URL, subscriptionURL string) (*Profile, *fetchAttemptError) {
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() == context.Canceled {
+			return nil, &fetchAttemptError{kind: fetchCanceled, msg: "抓取订阅已取消"}
+		}
+		var netErr net.Error
+		if ctx.Err() == context.DeadlineExceeded || isTimeout(err, &netErr) {
+			return nil, &fetchAttemptError{
+				kind:      fetchTimeout,
+				msg:       fmt.Sprintf("抓取订阅超时（%s 内没响应），请检查网络或链接是否正确", attemptTimeout),
+				retryable: true,
+			}
+		}
+		return nil, &fetchAttemptError{
+			kind:      fetchNetwork,
+			msg:       fmt.Sprintf("抓取订阅失败，请检查网络和链接：%v", unwrapURLError(err)),
+			retryable: true,
+		}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		// 403 可能是这个出口被订阅服务器拦、502/503/504 多半是
+		// 代理或上游的问题，换路可能就通；404/401 这类是链接
+		// 本身的问题，换路也一样，不重试。
+		retryable := false
+		switch resp.StatusCode {
+		case http.StatusForbidden, http.StatusProxyAuthRequired,
+			http.StatusRequestTimeout, http.StatusBadGateway,
+			http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			retryable = true
+		}
+		return nil, &fetchAttemptError{
+			kind:      fetchStatus,
+			msg:       fmt.Sprintf("订阅服务器返回了错误状态 %d，链接可能已过期或填错了", resp.StatusCode),
+			retryable: retryable,
+		}
+	}
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return nil, fmt.Errorf("抓取订阅超时（%s 内没下完），请检查网络", timeout)
+		if ctx.Err() == context.Canceled {
+			return nil, &fetchAttemptError{kind: fetchCanceled, msg: "抓取订阅已取消"}
 		}
-		return nil, fmt.Errorf("读取订阅内容失败：%v", err)
+		var netErr net.Error
+		if ctx.Err() == context.DeadlineExceeded || isTimeout(err, &netErr) {
+			return nil, &fetchAttemptError{
+				kind:      fetchTimeout,
+				msg:       fmt.Sprintf("抓取订阅超时（%s 内没下完），请检查网络", attemptTimeout),
+				retryable: true,
+			}
+		}
+		return nil, &fetchAttemptError{
+			kind:      fetchBody,
+			msg:       fmt.Sprintf("读取订阅内容失败：%v", err),
+			retryable: true,
+		}
 	}
 	if int64(len(body)) > maxBytes {
-		return nil, fmt.Errorf("订阅内容太大了（超过 %d MB），不像是正常的订阅", maxBytes>>20)
+		return nil, &fetchAttemptError{
+			kind: fetchTooLarge,
+			msg:  fmt.Sprintf("订阅内容太大了（超过 %d MB），不像是正常的订阅", maxBytes>>20),
+		}
 	}
 	if len(strings.TrimSpace(string(body))) == 0 {
-		return nil, fmt.Errorf("订阅服务器返回了空内容，链接可能已过期")
+		return nil, &fetchAttemptError{
+			kind:      fetchParse,
+			msg:       "订阅服务器返回了空内容，链接可能已过期",
+			retryable: true,
+		}
 	}
 
 	name := profileNameFromHeaders(resp.Header)
@@ -120,7 +294,12 @@ func (f *Fetcher) FetchSubscription(ctx context.Context, subscriptionURL string)
 	}
 	profile, err := ParseContent(name, body)
 	if err != nil {
-		return nil, fmt.Errorf("订阅内容解析失败：%w", err)
+		// 代理返回的拦截页/错误页也会解析失败，换路可能拿到真内容。
+		return nil, &fetchAttemptError{
+			kind:      fetchParse,
+			msg:       fmt.Sprintf("订阅内容解析失败：%v", err),
+			retryable: true,
+		}
 	}
 	// ParseContent 已填好 DetectedFormat（内容实际格式），这里只改来源。
 	profile.Source = SourceSubscription
@@ -171,49 +350,78 @@ func unwrapURLError(err error) error {
 	return err
 }
 
-// doFetch 执行抓取请求。注入 Client 时原样单次执行；默认选路时
-// 按 环境变量代理 > Windows 系统代理 > 直连 选第一跳，经代理的
-// 第一次尝试在连接层失败（请求未送达订阅服务器）则回退直连一次。
-func (f *Fetcher) doFetch(ctx context.Context, req *http.Request, timeout time.Duration) (*http.Response, error) {
-	if f.Client != nil {
-		return f.Client.Do(req)
-	}
-	proxyURL := f.selectProxy(req.URL)
-	if proxyURL == nil {
-		return (&http.Client{Transport: fetchTransport(nil)}).Do(req)
-	}
-
-	// 给直连回退留时间：经代理第一次尝试最多用 timeout-5s
-	// （timeout 太短时不预留，第一次尝试用满）。
-	attemptTimeout := timeout
-	if timeout >= 10*time.Second {
-		attemptTimeout = timeout - 5*time.Second
-	}
-	attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
-	resp, err := (&http.Client{Transport: fetchTransport(proxyURL)}).Do(req.Clone(attemptCtx))
-	attemptTimedOut := attemptCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
-	cancel()
-	if err == nil {
-		return resp, nil
-	}
-	if ctx.Err() != nil || (!attemptTimedOut && !isConnectionLayerError(err)) {
-		return nil, err
-	}
-	// 连接层失败且请求未送达：系统代理可能指向失效地址，
-	// 回退直连再试一次（剩余时间由外层 ctx 控制）。
-	return (&http.Client{Transport: fetchTransport(nil)}).Do(req.Clone(ctx))
+// fetchRoute 是一条抓取路：proxy 为 nil 表示直连。weight 是
+// 分总超时时的权重（原代理/外部代理 3、直连 2、链行自己 1）。
+type fetchRoute struct {
+	proxy  *url.URL
+	weight int
 }
 
-// selectProxy 按 环境变量 > Windows 系统代理 的顺序选代理，
-// 都没有（或 PAC-only、NO_PROXY 豁免）返回 nil 表示直连。
-func (f *Fetcher) selectProxy(target *url.URL) *url.URL {
+// fetchRoutes 按顺序列出要试的路，去重后返回。顺序就是优先级：
+//
+//   - 环境变量/系统代理是外部代理：外部代理 → 直连 → 链行自己
+//     （自己在运行时才加，作最后兜底）；
+//   - 当前代理正指向链行自己（已连接后导入第二条）：连接前的
+//     原系统代理 → 直连 → 链行自己。自己排最后是这次修复的
+//     关键，先经自己出去正是第二条导入超时的原因；
+//   - 没有代理：直连 → 链行自己（运行时）；
+//   - NO_PROXY 豁免或环境变量代理写坏：只直连，尊重原意，
+//     不再叠加别的代理（环境变量优先的含义）。
+func (f *Fetcher) fetchRoutes(target *url.URL) []fetchRoute {
+	primary, directOnly := f.primaryProxy(target)
+	if directOnly {
+		return []fetchRoute{{proxy: nil, weight: 2}}
+	}
+	var routes []fetchRoute
+	seen := map[string]bool{}
+	add := func(proxy *url.URL, weight int) {
+		key := "direct"
+		if proxy != nil {
+			key = strings.ToLower(proxy.Scheme) + "://" + strings.ToLower(proxy.Host)
+			if proxy.User != nil {
+				key += "|" + proxy.User.String()
+			}
+		}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		routes = append(routes, fetchRoute{proxy: proxy, weight: weight})
+	}
+
+	if primary != nil && f.isSelfProxy(primary) {
+		// 已连接：先走连接前的原路（第一条订阅就是这么进来的），
+		// 再直连，自己最后。
+		if original := f.originalProxy(target); original != nil {
+			add(original, 3)
+		}
+		add(nil, 2)
+		add(primary, 1)
+		return routes
+	}
+	if primary != nil {
+		add(primary, 3)
+	}
+	add(nil, 2)
+	if f.SelfProxyRunning {
+		if self := f.selfProxyURL(); self != nil {
+			add(self, 1)
+		}
+	}
+	return routes
+}
+
+// primaryProxy 按 环境变量 > Windows 系统代理 的顺序选当前代理。
+// directOnly 为 true 表示明确只直连（NO_PROXY 豁免，或环境变量
+// 代理写了但解析不出可用代理），不再叠加系统代理和自己。
+func (f *Fetcher) primaryProxy(target *url.URL) (proxy *url.URL, directOnly bool) {
 	getenv := f.getenv
 	if getenv == nil {
 		getenv = os.Getenv
 	}
 	if envProxySet(getenv, target.Scheme) {
 		if noProxyMatch(getenv, target.Hostname()) {
-			return nil
+			return nil, true
 		}
 		name := "HTTP_PROXY"
 		if strings.EqualFold(target.Scheme, "https") {
@@ -224,11 +432,9 @@ func (f *Fetcher) selectProxy(target *url.URL) *url.URL {
 			value = strings.TrimSpace(getenv(strings.ToLower(name)))
 		}
 		if u := parseProxyAddr(value, "http"); u != nil {
-			return u
+			return u, false
 		}
-		// 环境变量写了但解析不出可用代理：如实直连，
-		// 不再叠加系统代理（环境变量优先的含义）。
-		return nil
+		return nil, true
 	}
 	read := f.systemProxy
 	if read == nil {
@@ -237,9 +443,52 @@ func (f *Fetcher) selectProxy(target *url.URL) *url.URL {
 	st := read()
 	if !st.enabled {
 		// 没开固定代理（含 PAC-only）：直连，不假装解析了 PAC。
+		return nil, false
+	}
+	return parseWindowsProxyServer(st.server, target.Scheme), false
+}
+
+// selfProxyURL 把 SelfProxyAddr 解析成代理 URL，解析不出返回 nil。
+func (f *Fetcher) selfProxyURL() *url.URL {
+	if strings.TrimSpace(f.SelfProxyAddr) == "" {
 		return nil
 	}
-	return parseWindowsProxyServer(st.server, target.Scheme)
+	return parseProxyAddr(f.SelfProxyAddr, "http")
+}
+
+// originalProxy 解析连接前的原系统代理；原代理也指向自己时
+// 返回 nil（那不是原路，是残留）。
+func (f *Fetcher) originalProxy(target *url.URL) *url.URL {
+	if strings.TrimSpace(f.OriginalProxyServer) == "" {
+		return nil
+	}
+	u := parseWindowsProxyServer(f.OriginalProxyServer, target.Scheme)
+	if u == nil || f.isSelfProxy(u) {
+		return nil
+	}
+	return u
+}
+
+// isSelfProxy 判断一个代理是不是链行自己。localhost 与
+// 127.0.0.1 同端口算同一个，免得写法不同就认不出来、又先走自己。
+func (f *Fetcher) isSelfProxy(proxy *url.URL) bool {
+	self := f.selfProxyURL()
+	if proxy == nil || self == nil {
+		return false
+	}
+	return normalizeProxyHost(proxy.Host) == normalizeProxyHost(self.Host)
+}
+
+func normalizeProxyHost(host string) string {
+	h, port, err := net.SplitHostPort(strings.TrimSpace(host))
+	if err != nil {
+		return strings.ToLower(strings.TrimSpace(host))
+	}
+	h = strings.ToLower(strings.Trim(h, "[]"))
+	if h == "localhost" || h == "::1" {
+		h = "127.0.0.1"
+	}
+	return net.JoinHostPort(h, port)
 }
 
 // noProxyMatch 做 NO_PROXY/no_proxy 的基本匹配：逗号分隔的域名
@@ -271,9 +520,10 @@ func noProxyMatch(getenv func(string) string, host string) bool {
 }
 
 // fetchTransport 克隆默认 Transport 并固定选路：proxyURL 非 nil 时
-// 全部经该代理，nil 时直连（显式关掉环境变量代理，避免回退直连
-// 时又被环境变量带回代理）。拨号/TLS 握手超时收紧到 5s，
-// 死代理不至于把总超时吃光、没时间回退。
+// 全部经该代理，nil 时直连（显式关掉环境变量代理，避免换路直连
+// 时又被环境变量带回代理）。拨号 10s、TLS 握手 15s：慢网络和
+// 慢节点不至于被 5 秒小超时误杀，每条路的总时长另由 attempt
+// 上下文封顶，死路不会吃光全部时间。
 func fetchTransport(proxyURL *url.URL) *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	if proxyURL != nil {
@@ -281,52 +531,9 @@ func fetchTransport(proxyURL *url.URL) *http.Transport {
 	} else {
 		tr.Proxy = nil
 	}
-	tr.DialContext = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
-	tr.TLSHandshakeTimeout = 5 * time.Second
+	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	tr.TLSHandshakeTimeout = 15 * time.Second
 	return tr
-}
-
-// isConnectionLayerError 判断错误是否发生在连接层（请求还没送达
-// 订阅服务器）：连不上代理、代理拒绝 CONNECT、DNS 失败、连接被
-// 拒/重置/超时等。这类错误回退直连重试是安全的；证书错误、
-// 上下文取消等不回退（直连大概率同样失败或用户已取消）。
-func isConnectionLayerError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
-	inner := unwrapURLError(err)
-	var dnsErr *net.DNSError
-	if errors.As(inner, &dnsErr) {
-		return true
-	}
-	var opErr *net.OpError
-	if errors.As(inner, &opErr) && opErr.Op == "dial" {
-		return true
-	}
-	for _, errno := range []error{
-		syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.ETIMEDOUT,
-		syscall.EHOSTUNREACH, syscall.ENETUNREACH, syscall.EPIPE,
-	} {
-		if errors.Is(inner, errno) {
-			return true
-		}
-	}
-	if errors.Is(inner, io.EOF) || errors.Is(inner, io.ErrUnexpectedEOF) {
-		return true
-	}
-	// Go 代理 CONNECT 阶段的错误带 "proxyconnect" 前缀，
-	// 此时请求还没送达订阅服务器。
-	if strings.Contains(inner.Error(), "proxyconnect") {
-		return true
-	}
-	var netErr net.Error
-	if errors.As(inner, &netErr) && netErr.Timeout() {
-		return true
-	}
-	return false
 }
 
 // parseSubscriptionUserinfo 解析 "upload=..; download=..; total=..; expire=.."

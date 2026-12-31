@@ -27,6 +27,16 @@ func fakeSubscriptionServer(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/clash", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(fakeClashYAML))
 	})
+	mux.HandleFunc("/edt", func(w http.ResponseWriter, r *http.Request) {
+		// 模拟 edgetunnel 一类现成项目：不认识的客户端拿到网页，
+		// v2rayN 兼容格式拿到 base64 节点列表。
+		if !strings.Contains(r.Header.Get("User-Agent"), "v2rayN") {
+			_, _ = w.Write([]byte("<!doctype html><html><body>panel</body></html>"))
+			return
+		}
+		plain := "vless://" + fakeUUID + "@edge.example.com:443?security=tls&type=ws&host=edge.example.com&path=%2Fws#优选节点\n"
+		_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString([]byte(plain))))
+	})
 	mux.HandleFunc("/notfound", func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	})
@@ -78,6 +88,18 @@ func TestFetchSubscriptionClash(t *testing.T) {
 	}
 	if len(profile.Nodes) != 3 || profile.RawClashYAML == "" {
 		t.Errorf("Clash 订阅应解析节点并透传原文: %+v", profile)
+	}
+}
+
+func TestFetchSubscriptionEDTUserAgent(t *testing.T) {
+	server := fakeSubscriptionServer(t)
+	profile, err := (&Fetcher{Client: server.Client()}).FetchSubscription(
+		context.Background(), server.URL+"/edt?token=fake-token")
+	if err != nil {
+		t.Fatalf("edgetunnel 风格订阅应能导入: %v", err)
+	}
+	if len(profile.Nodes) != 1 || profile.Nodes[0].Protocol != "vless" {
+		t.Fatalf("应解析出 1 个 vless 节点: %+v", profile.Nodes)
 	}
 }
 

@@ -187,9 +187,11 @@
 
   #toast {
     position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%) translateY(16px);
-    background: #334155; color: #fff; font-size: 14px; padding: 11px 20px; border-radius: 999px;
+    background: #334155; color: #fff; font-size: 14px; line-height: 1.55;
+    padding: 12px 16px; border-radius: 14px; box-shadow: 0 10px 28px rgba(15, 23, 42, .28);
     opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
-    max-width: 88vw; text-align: center; z-index: 50;
+    width: max-content; max-width: min(88vw, 560px); max-height: 42vh; overflow-y: auto;
+    text-align: left; overflow-wrap: anywhere; z-index: 50;
   }
   #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
@@ -219,7 +221,7 @@
     <div class="logo" aria-hidden="true">链</div>
     <div>
       <h1>链行 LinkGo</h1>
-      <div class="sub">试用版 0.1.21</div>
+      <div class="sub">试用版 0.1.23</div>
     </div>
     <span class="badge">试用版 · 不内置节点</span>
   </header>
@@ -284,7 +286,7 @@
               <input type="url" id="subUrl" placeholder="粘贴你的订阅链接（https://…）" autocomplete="off">
               <button class="btn primary" id="importSubBtn">导入</button>
             </div>
-            <p class="hint" style="margin-top:10px;">只访问你填的这个链接。支持 Clash YAML 订阅与 base64 通用订阅。导入新的不会删旧的；同一链接重复导入会更新那一条。</p>
+            <p class="hint" style="margin-top:10px;">只访问你填的这个链接。支持 Clash YAML 订阅与 base64 通用订阅。导入新的不会删旧的；同一链接重复导入会更新那一条。连接中也能导入第二条，会自动换路，慢的话等一分钟，不要连点。</p>
           </div>
 
           <div class="card" style="margin-top:14px;">
@@ -406,7 +408,7 @@
         <div class="card span2">
           <h3>关于</h3>
           <div class="kv"><span class="k">软件名</span><span class="v">链行 LinkGo（工作名，可改）</span></div>
-          <div class="kv"><span class="k">版本</span><span class="v" id="aboutVersion">0.1.21 试用版</span></div>
+          <div class="kv"><span class="k">版本</span><span class="v" id="aboutVersion">0.1.23 试用版</span></div>
           <div class="kv"><span class="k">验证状态</span><span class="v">未经 Windows 真机验证，试用中发现问题请反馈现象</span></div>
           <div class="kv"><span class="k">节点说明</span><span class="v">本软件不内置任何节点，节点由用户自己导入</span></div>
           <div class="kv"><span class="k">引擎</span><span class="v" id="aboutEngine">—</span></div>
@@ -420,7 +422,7 @@
           <button class="btn block" id="quitBtn" style="margin-top:14px;">退出程序</button>
         </div>
       </div>
-      <p class="footnote">链行 LinkGo · 试用版 0.1.21</p>
+      <p class="footnote">链行 LinkGo · 试用版 0.1.23</p>
     </section>
   </main>
 
@@ -453,9 +455,11 @@
   function toast(msg) {
     var t = document.getElementById('toast');
     t.textContent = msg;
+    t.scrollTop = 0;
     t.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 2600);
+    var ms = String(msg || '').length > 42 ? 9000 : 3000;
+    toastTimer = setTimeout(function () { t.classList.remove('show'); }, ms);
   }
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -509,13 +513,13 @@
     });
   }
 
-  function act(path, body, okMsg, force) {
+  function act(path, body, okMsg, force, timeoutMs) {
     // 断开不许被 busy 挡住：连接请求若卡住，用户必须还能关掉连接
     // （2026-12-18 真机两次点大圆圈关不掉）。
     if (busy && !force) { toast('正在处理，稍等几秒再点'); return; }
     if (offline) { toast('请用链行 LinkGo 程序打开这个页面'); return; }
     busy = true;
-    return api(path, body || {}).then(function (st) {
+    return api(path, body || {}, timeoutMs).then(function (st) {
       render(st);
       if (okMsg) toast(okMsg);
     }).catch(function (e) {
@@ -574,8 +578,8 @@
           toast('正在测这一条的延迟…');
           act('/api/delay', { sourceId: id }, '延迟测完');
         } else if (b.dataset.menu === 'update') {
-          toast('正在更新订阅…');
-          act('/api/update-source', { id: id }, '订阅已更新');
+          toast('正在更新订阅，慢的话等一分钟…');
+          act('/api/update-source', { id: id }, '订阅已更新', false, 90000);
         } else if (b.dataset.menu === 'delete') {
           var msg = '确定删除「' + title + '」吗？它的 ' +
             el.dataset.sourceCount + ' 个节点会一起删掉，其他订阅不受影响。' +
@@ -744,8 +748,8 @@
         el.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
         el.addEventListener('click', function (e) {
           e.stopPropagation();
-          toast('正在更新订阅…');
-          act('/api/update-source', { id: el.dataset.refreshSource }, '订阅已更新');
+          toast('正在更新订阅，慢的话等一分钟…');
+          act('/api/update-source', { id: el.dataset.refreshSource }, '订阅已更新', false, 90000);
         });
       });
       profileBox.querySelectorAll('.node[data-tag]').forEach(function (el) {
@@ -923,11 +927,20 @@
       opened: '断开自动重连已开', closed: '断开自动重连已关' });
 
   document.getElementById('importSubBtn').addEventListener('click', function () {
+    var btn = document.getElementById('importSubBtn');
     var input = document.getElementById('subUrl');
     var v = input.value.trim();
     if (!v) { toast('先粘贴你的订阅链接'); return; }
+    if (btn.disabled) return;
     input.value = '';
-    act('/api/import', { url: v }, '导入完成');
+    btn.disabled = true;
+    btn.textContent = '正在导入…';
+    toast('正在导入，慢的话等一分钟，不要连点…');
+    var done = function () { btn.disabled = false; btn.textContent = '导入'; };
+    // 后端抓取最长一分钟、连接中导入后还要重新连接，面板等 90 秒，
+    // 不能用默认 30 秒先掐断（第二条订阅导入报超时的原因之一）。
+    var r = act('/api/import', { url: v }, '导入完成', false, 90000);
+    if (r && r.then) { r.then(done, done); } else { done(); }
   });
   document.getElementById('importTextBtn').addEventListener('click', function () {
     var input = document.getElementById('pasteText');

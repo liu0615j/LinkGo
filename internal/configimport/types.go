@@ -1,8 +1,8 @@
 // Package configimport 负责把用户自己导入的配置解析成统一的数据模型。
 //
-// 支持的来源：订阅链接（HTTP 抓取）、Clash YAML、base64 节点列表、
-// 多行 URI 列表、单个节点 URI（ss / vmess / vless / trojan /
-// hysteria2 / tuic / anytls）。
+// 支持的来源：订阅链接（HTTP 抓取）、Clash YAML、sing-box /
+// SIP008 等 JSON、base64 节点列表、多行 URI 列表、单个节点 URI
+// （ss / vmess / vless / trojan / hysteria2 / tuic / anytls）。
 //
 // 本包只做导入与解析，不负责连接；软件不内置任何真实节点或订阅，
 // 所有节点都来自用户导入的内容。
@@ -22,6 +22,13 @@ const (
 	SourceURIList SourceType = "uri-list"
 	// SourceSingleURI 表示单个节点 URI。
 	SourceSingleURI SourceType = "single-uri"
+	// SourceSingBoxJSON 表示 sing-box JSON 配置（outbounds）。
+	SourceSingBoxJSON SourceType = "singbox-json"
+	// SourceJSONList 表示 SIP008 或其它 JSON 节点列表。
+	SourceJSONList SourceType = "json-list"
+	// SourceKeyValueList 表示 Surge / Loon / Quantumult X 风格的
+	// key=value 节点列表。
+	SourceKeyValueList SourceType = "keyvalue-list"
 )
 
 // Node 是一个解析出来的节点。
